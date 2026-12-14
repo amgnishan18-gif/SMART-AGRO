@@ -1,0 +1,870 @@
+"""
+SmartAgro AI — Intelligent Crop Recommendation & Smart Farming Platform
+Single-file Flask application. Run: python app.py
+
+Core working modules: authentication, farms, soil records, rule-based crop
+recommendations (clearly labelled), crop comparison, what-if simulator,
+farm journal/tasks, irrigation estimate, fertilizer advisory, profit calculator,
+pest/climate risk estimates, harvest planning, community posts, Groq assistant,
+optional live weather, PDF report, bilingual UI and PWA routes.
+
+Optional ML models/data are never represented as operational unless present.
+"""
+import os, re, json, sqlite3, secrets, logging, mimetypes
+from pathlib import Path
+from datetime import datetime, date, timedelta
+from functools import wraps
+
+from flask import (Flask, g, request, redirect, url_for, session, flash,
+                   render_template_string, jsonify, abort, send_file,
+                   send_from_directory)
+from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.utils import secure_filename
+from dotenv import load_dotenv
+
+BASE = Path(__file__).resolve().parent
+APP_TAGLINE = "Smart Farming. Better Decisions. Sustainable Future."
+DB_PATH = BASE / "smartagro.db"
+UPLOADS = BASE / "uploads"
+REPORTS = BASE / "reports"
+MODELS = BASE / "models"
+load_dotenv(BASE / ".env")
+for p in (UPLOADS, REPORTS, MODELS): p.mkdir(exist_ok=True)
+
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=os.getenv("SECRET_KEY") or secrets.token_urlsafe(48),
+    MAX_CONTENT_LENGTH=8 * 1024 * 1024,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=7),
+)
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("smartagro")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+WEATHER_API_KEY = os.getenv("WEATHER_API_KEY", "")
+MARKET_API_KEY = os.getenv("DATA_GOV_IN_API_KEY", os.getenv("MARKET_API_KEY", ""))
+MARKET_RESOURCE_ID = os.getenv("MARKET_RESOURCE_ID", "9ef84268-d588-465a-a308-a864a43d0070")
+ALLOWED_IMAGES = {"jpg", "jpeg", "png", "webp"}
+
+# ---------- Translations ----------
+T = {
+"en": {
+"Dashboard":"Dashboard","My Farms":"My Farms","Crop Recommendation":"Crop Recommendation",
+"Crop Comparison":"Crop Comparison","What-If Simulator":"What-If Simulator",
+"AI Crop Doctor":"AI Crop Doctor","Crop Health Journal":"Crop Health Journal",
+"Weather Insights":"Weather Insights","Smart Irrigation":"Smart Irrigation",
+"Fertilizer Advisor":"Fertilizer Advisor","Seed Selection":"Seed Selection",
+"Crop Rotation":"Crop Rotation","Intercropping":"Intercropping","Pest Risk":"Pest Risk",
+"Weed Detection":"Weed Detection","Yield Prediction":"Yield Prediction",
+"Profit Calculator":"Profit Calculator","Market Prices":"Market Prices",
+"Government Schemes":"Government Schemes","Storage Management":"Storage Management",
+"Harvest Planner":"Harvest Planner","Farm Calendar":"Farm Calendar",
+"Digital Twin":"Digital Twin","Climate Risk":"Climate Risk","Crop Insurance":"Crop Insurance",
+"AI Farming Assistant":"AI Farming Assistant","Community Hub":"Community Hub",
+"Reports":"Reports","Settings":"Settings","Login":"Login","Register":"Register",
+"Logout":"Logout","Save":"Save","Add farm":"Add farm","Farm name":"Farm name",
+"Welcome to SmartAgro AI":"Welcome to SmartAgro AI","English":"English","Kannada":"Kannada",
+"Name":"Full name","Email":"Email","Password":"Password","Mobile":"Mobile number",
+"State":"State","District":"District","Language":"Preferred language",
+"Land area":"Land area","Soil type":"Soil type","Season":"Season","Water availability":"Water availability",
+"Get recommendations":"Get recommendations","No records yet.":"No records yet."
+},
+"kn": {
+"Dashboard":"ಡ್ಯಾಶ್‌ಬೋರ್ಡ್","My Farms":"ನನ್ನ ಹೊಲಗಳು","Crop Recommendation":"ಬೆಳೆ ಶಿಫಾರಸು",
+"Crop Comparison":"ಬೆಳೆ ಹೋಲಿಕೆ","What-If Simulator":"ಪರ್ಯಾಯ ಸಿಮ್ಯುಲೇಟರ್",
+"AI Crop Doctor":"AI ಬೆಳೆ ವೈದ್ಯ","Crop Health Journal":"ಬೆಳೆ ಆರೋಗ್ಯ ದಿನಚರಿ",
+"Weather Insights":"ಹವಾಮಾನ ಮಾಹಿತಿ","Smart Irrigation":"ಸ್ಮಾರ್ಟ್ ನೀರಾವರಿ",
+"Fertilizer Advisor":"ಗೊಬ್ಬರ ಸಲಹೆಗಾರ","Seed Selection":"ಬೀಜ ಆಯ್ಕೆ",
+"Crop Rotation":"ಬೆಳೆ ಪರಿವರ್ತನೆ","Intercropping":"ಅಂತರ ಬೆಳೆ","Pest Risk":"ಕೀಟ ಅಪಾಯ",
+"Weed Detection":"ಕಳೆ ಪತ್ತೆ","Yield Prediction":"ಇಳುವರಿ ಮುನ್ಸೂಚನೆ",
+"Profit Calculator":"ಲಾಭ ಲೆಕ್ಕಾಚಾರ","Market Prices":"ಮಾರುಕಟ್ಟೆ ಬೆಲೆ",
+"Government Schemes":"ಸರ್ಕಾರಿ ಯೋಜನೆಗಳು","Storage Management":"ಸಂಗ್ರಹ ನಿರ್ವಹಣೆ",
+"Harvest Planner":"ಕೊಯ್ಲು ಯೋಜನೆ","Farm Calendar":"ಕೃಷಿ ಕ್ಯಾಲೆಂಡರ್",
+"Digital Twin":"ಡಿಜಿಟಲ್ ಫಾರ್ಮ್","Climate Risk":"ಹವಾಮಾನ ಅಪಾಯ","Crop Insurance":"ಬೆಳೆ ವಿಮೆ",
+"AI Farming Assistant":"AI ಕೃಷಿ ಸಹಾಯಕ","Community Hub":"ರೈತರ ಸಮುದಾಯ",
+"Reports":"ವರದಿಗಳು","Settings":"ಸೆಟ್ಟಿಂಗ್‌ಗಳು","Login":"ಲಾಗಿನ್","Register":"ನೋಂದಣಿ",
+"Logout":"ಲಾಗ್‌ಔಟ್","Save":"ಉಳಿಸಿ","Add farm":"ಹೊಲ ಸೇರಿಸಿ","Farm name":"ಹೊಲದ ಹೆಸರು",
+"Welcome to SmartAgro AI":"ಸ್ಮಾರ್ಟ್‌ಅಗ್ರೋ AI ಗೆ ಸ್ವಾಗತ","English":"ಇಂಗ್ಲಿಷ್","Kannada":"ಕನ್ನಡ",
+"Name":"ಪೂರ್ಣ ಹೆಸರು","Email":"ಇಮೇಲ್","Password":"ಪಾಸ್‌ವರ್ಡ್","Mobile":"ಮೊಬೈಲ್ ಸಂಖ್ಯೆ",
+"State":"ರಾಜ್ಯ","District":"ಜಿಲ್ಲೆ","Language":"ಆದ್ಯತೆಯ ಭಾಷೆ",
+"Land area":"ಭೂಮಿಯ ವಿಸ್ತೀರ್ಣ","Soil type":"ಮಣ್ಣಿನ ವಿಧ","Season":"ಋತು","Water availability":"ನೀರಿನ ಲಭ್ಯತೆ",
+"Get recommendations":"ಬೆಳೆ ಶಿಫಾರಸು ಪಡೆಯಿರಿ","No records yet.":"ಇನ್ನೂ ದಾಖಲೆಗಳಿಲ್ಲ."
+}}
+def tr(s): return T.get(session.get("lang","en"), T["en"]).get(s,s)
+@app.context_processor
+def inject(): return {"tr":tr, "lang":session.get("lang","en"), "year":date.today().year}
+@app.route("/language/<code>")
+def language(code):
+    if code not in ("en","kn"): abort(400)
+    session["lang"]=code
+    return redirect(request.referrer or url_for("dashboard"))
+
+# ---------- Database ----------
+def db():
+    if "db" not in g:
+        g.db=sqlite3.connect(DB_PATH, timeout=20)
+        g.db.row_factory=sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys=ON")
+    return g.db
+@app.teardown_appcontext
+def close_db(exc):
+    c=g.pop("db",None)
+    if c: c.close()
+def q(sql, args=()):
+    cur=db().execute(sql,args); db().commit(); return cur
+def one(sql,args=()): return db().execute(sql,args).fetchone()
+def allrows(sql,args=()): return db().execute(sql,args).fetchall()
+def stamp(): return datetime.now().isoformat(timespec="seconds")
+def init_db():
+    db().executescript("""
+    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,mobile TEXT,password_hash TEXT NOT NULL,state TEXT,district TEXT,language TEXT DEFAULT 'en',role TEXT DEFAULT 'farmer',created_at TEXT);
+    CREATE TABLE IF NOT EXISTS farms(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL,state TEXT,district TEXT,village TEXT,area REAL DEFAULT 0,unit TEXT DEFAULT 'acre',soil TEXT,irrigation TEXT,water TEXT,previous_crops TEXT,current_crops TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS soil_records(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER REFERENCES farms(id) ON DELETE CASCADE,n REAL,p REAL,k REAL,ph REAL,temp REAL,humidity REAL,rainfall REAL,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS recommendations(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,input_json TEXT,result_json TEXT,method TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,title TEXT,kind TEXT,due_date TEXT,done INTEGER DEFAULT 0,notes TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,crop TEXT,activity TEXT,notes TEXT,photo TEXT,activity_date TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,crop TEXT,kind TEXT,amount REAL,expense_date TEXT,notes TEXT);
+    CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,content TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY,post_id INTEGER REFERENCES posts(id) ON DELETE CASCADE,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,comment TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS stock(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,crop TEXT,quantity REAL,unit TEXT,location TEXT,harvest_date TEXT,notes TEXT);
+    CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,role TEXT,message TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS farm_plans(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER REFERENCES farms(id) ON DELETE CASCADE,plan_type TEXT NOT NULL,title TEXT NOT NULL,details TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS farm_plots(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER REFERENCES farms(id) ON DELETE CASCADE,name TEXT NOT NULL,geojson TEXT NOT NULL,area_acres REAL,created_at TEXT);
+    CREATE INDEX IF NOT EXISTS ix_farms_user ON farms(user_id);
+    CREATE INDEX IF NOT EXISTS ix_tasks_user_date ON tasks(user_id,due_date);
+    CREATE INDEX IF NOT EXISTS ix_journal_user_date ON journal(user_id,activity_date);
+    """)
+    db().commit()
+with app.app_context(): init_db()
+
+# ---------- Security ----------
+def csrf():
+    if "_csrf" not in session: session["_csrf"]=secrets.token_urlsafe(32)
+    return session["_csrf"]
+@app.context_processor
+def csrf_context(): return {"csrf":csrf}
+@app.before_request
+def check_csrf():
+    if request.method=="POST":
+        token=request.form.get("_csrf") or request.headers.get("X-CSRF-Token")
+        if not token or not session.get("_csrf") or not secrets.compare_digest(token,session["_csrf"]):
+            abort(400, "Security token invalid. Refresh and try again.")
+def current_user():
+    uid=session.get("uid")
+    return one("SELECT * FROM users WHERE id=?",(uid,)) if uid else None
+def login_required(fn):
+    @wraps(fn)
+    def wrap(*a,**kw):
+        if not session.get("uid"): return redirect(url_for("login"))
+        return fn(*a,**kw)
+    return wrap
+def admin_required(fn):
+    @wraps(fn)
+    @login_required
+    def wrap(*a,**kw):
+        u=current_user()
+        if not u or u["role"]!="admin": abort(403)
+        return fn(*a,**kw)
+    return wrap
+def owned_farm(fid):
+    return one("SELECT * FROM farms WHERE id=? AND user_id=?",(fid,session["uid"]))
+def num(v,lo=None,hi=None):
+    try:
+        x=float(v)
+        if lo is not None and x<lo: return None
+        if hi is not None and x>hi: return None
+        return x
+    except (ValueError,TypeError): return None
+
+# ---------- UI shell ----------
+NAV=["Dashboard","My Farms","Satellite Land Mapping","Groundwater Intelligence","Crop Recommendation","Crop Comparison","What-If Simulator","AI Crop Doctor","Crop Health Journal","Weather Insights","Smart Irrigation","Fertilizer Advisor","Seed Selection","Crop Rotation","Intercropping","Pest Risk","Weed Detection","Yield Prediction","Profit Calculator","Market Prices","Government Schemes","Storage Management","Harvest Planner","Farm Calendar","Digital Twin","Climate Risk","Crop Insurance","AI Farming Assistant","Community Hub","Reports","Settings"]
+ENDPOINTS={
+"Dashboard":"dashboard","My Farms":"farms","Satellite Land Mapping":"satellite_mapping","Groundwater Intelligence":"groundwater","Crop Recommendation":"recommend_page","Crop Comparison":"compare","What-If Simulator":"simulator","AI Crop Doctor":"doctor","Crop Health Journal":"journal","Weather Insights":"weather","Smart Irrigation":"irrigation","Fertilizer Advisor":"fertilizer","Seed Selection":"seed","Crop Rotation":"rotation","Intercropping":"intercropping","Pest Risk":"pest","Weed Detection":"weeds","Yield Prediction":"yield_page","Profit Calculator":"profit","Market Prices":"market","Government Schemes":"schemes","Storage Management":"storage","Harvest Planner":"harvest","Farm Calendar":"calendar","Digital Twin":"digital_twin","Climate Risk":"climate","Crop Insurance":"insurance","AI Farming Assistant":"assistant","Community Hub":"community","Reports":"reports","Settings":"settings"
+}
+BASE_HTML=r"""
+<!doctype html><html lang="{{lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#245C3A"><link rel="manifest" href="/manifest.json">
+<title>{{title}} · SmartAgro AI</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Kannada:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--forest:#245C3A;--leaf:#6FA66A;--bg:#F5F8F1;--gold:#E6B84A;--ink:#24332A}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--ink);font-family:Inter,'Noto Sans Kannada',sans-serif}
+.sidebar{position:fixed;inset:0 auto 0 0;width:252px;background:#fff;border-right:1px solid #e6ecdf;padding:22px 14px;overflow:auto;z-index:10}
+.brand{font-weight:800;color:var(--forest);font-size:21px;padding:8px 12px}.brand small{display:block;font-size:10px;color:#78907a;font-weight:500}
+.navlink{display:block;padding:9px 12px;margin:2px 0;border-radius:10px;color:#506454;text-decoration:none;font-size:13px}
+.navlink:hover,.navlink.active{background:#eaf2e5;color:var(--forest);font-weight:700}
+.main{margin-left:252px;padding:26px;max-width:1600px}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:25px}
+.cardx{background:#fff;border:1px solid #e7ecdf;border-radius:17px;padding:20px;box-shadow:0 5px 20px #244c2b08;height:100%}
+.metric{font-size:28px;font-weight:800;color:var(--forest)}.muted{color:#738276;font-size:13px}
+.btn-green{background:var(--forest);color:#fff;border:0}.btn-green:hover{background:#17452a;color:#fff}
+.form-control,.form-select{border-radius:10px;padding:10px}.table{--bs-table-bg:transparent}
+@media(max-width:850px){.sidebar{display:none}.main{margin:0;padding:16px 14px 85px}.top{align-items:flex-start}.mobilebar{display:flex!important}}
+.mobilebar{display:none;position:fixed;bottom:0;left:0;right:0;background:white;border-top:1px solid #e5ebdf;z-index:20;justify-content:space-around;padding:9px 2px}
+.mobilebar a{font-size:11px;color:var(--forest);text-decoration:none;text-align:center}
+
+/* SmartAgro AI premium visual system */
+:root{--forest:#174b35;--leaf:#62a66a;--mint:#e9f5ec;--bg:#f4f8f4;--ink:#172b22;--gold:#efbd58;--line:#e3ece4}
+body{background:radial-gradient(circle at 90% 0%,#e8f5e9 0,transparent 28%),var(--bg);font-family:Inter,'Noto Sans Kannada',sans-serif;letter-spacing:-.01em}
+.sidebar{background:rgba(255,255,255,.94);backdrop-filter:blur(16px);border-right:1px solid var(--line);box-shadow:8px 0 32px #163c2410}
+.brand{font-size:22px;letter-spacing:-.8px}.brand:before{content:'✦';display:inline-grid;place-items:center;background:linear-gradient(135deg,#174b35,#6dbb78);color:#fff;width:30px;height:30px;border-radius:10px;margin-right:8px;font-size:15px}
+.navlink{padding:10px 13px;border-radius:12px;transition:background .2s,transform .2s,color .2s}.navlink:hover{transform:translateX(3px);background:#edf7ee}
+.navlink.active{background:linear-gradient(100deg,#e5f3e7,#f4faf4);box-shadow:inset 3px 0 #3c8a55}
+.main{padding:30px;max-width:1680px;animation:pageIn .55s ease both}
+.top{padding:15px 18px;background:#ffffffc9;border:1px solid #e6eee6;border-radius:18px;backdrop-filter:blur(12px);box-shadow:0 8px 30px #173c2308}
+.top h3{letter-spacing:-1px}.cardx{border:1px solid #e4ece3;border-radius:20px;padding:22px;box-shadow:0 10px 35px #193c2609;transition:transform .25s ease,box-shadow .25s ease;background:#fff}
+.cardx:hover{box-shadow:0 16px 40px #193c2614}
+.metric{font-size:32px;letter-spacing:-1.4px;background:linear-gradient(120deg,#174b35,#5b9d65);-webkit-background-clip:text;background-clip:text;color:transparent}
+.btn-green{background:linear-gradient(120deg,#174b35,#347b4d);border-radius:11px;padding:10px 17px;box-shadow:0 7px 16px #174b3524;transition:transform .2s,box-shadow .2s}
+.btn-green:hover{transform:translateY(-2px);box-shadow:0 10px 22px #174b3533}
+.btn,.form-control,.form-select{border-radius:11px}.form-control:focus,.form-select:focus{border-color:#7bb989;box-shadow:0 0 0 .2rem #62a66a22}
+h1,h2,h3,h4,h5{letter-spacing:-.045em}.muted{color:#738477}
+.hero-panel{position:relative;overflow:hidden;border-radius:26px;padding:30px;background:linear-gradient(125deg,#123f2d 0%,#236743 58%,#78ae70 100%);color:#fff;box-shadow:0 18px 45px #174b3528}
+.hero-panel:after{content:'🌿';position:absolute;right:5%;bottom:-30px;font-size:150px;opacity:.15;transform:rotate(-18deg)}
+.hero-panel .muted{color:#d5e9d8}.hero-panel h1{font-size:clamp(2rem,4vw,3.1rem);font-weight:800;max-width:720px}
+.stat-card{position:relative;overflow:hidden}.stat-card:after{content:'';position:absolute;width:95px;height:95px;right:-35px;top:-35px;border-radius:50%;background:#eaf5eb}
+.feature-tile{display:flex;gap:14px;align-items:flex-start;padding:17px;border:1px solid #e6eee5;border-radius:16px;background:#fff;transition:all .22s}
+.feature-tile:hover{transform:translateY(-4px);box-shadow:0 12px 25px #183d2514}
+.feature-icon{width:42px;height:42px;display:grid;place-items:center;border-radius:13px;background:#eaf5ec;font-size:20px;flex:none}
+.pulse-dot{display:inline-block;width:8px;height:8px;background:#54ae69;border-radius:50%;box-shadow:0 0 0 5px #54ae6920}
+@keyframes pageIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+@keyframes floatLeaf{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-9px) rotate(3deg)}}
+.hero-leaf{animation:floatLeaf 5s ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+@media(max-width:850px){.main{padding:14px 12px 88px}.top{padding:12px;border-radius:14px}.cardx{padding:17px}.hero-panel{padding:22px}}
+
+</style></head><body>
+<aside class="sidebar"><div class="brand">🌱 SmartAgro AI<small>Smart Farming. Better Decisions.</small></div>
+{% for n in nav %}<a class="navlink {% if title==n %}active{% endif %}" href="{{url_for(endpoints[n])}}">✦ {{tr(n)}}</a>{% endfor %}
+<hr><a class="navlink" href="{{url_for('logout')}}">↪ {{tr('Logout')}}</a>
+</aside><main class="main"><div class="top"><div><div class="muted">SMART FARMING INTELLIGENCE</div><h3 class="fw-bold mb-0">{{tr(title)}}</h3></div><div class="d-flex gap-2 align-items-center"><a class="btn btn-sm btn-outline-success" href="/language/en">EN</a><a class="btn btn-sm btn-outline-success" href="/language/kn">ಕನ್ನಡ</a><span class="badge text-bg-light">{{user['name'] if user else 'Guest'}}</span></div></div>
+{% with msgs=get_flashed_messages(with_categories=true) %}{% for cat,msg in msgs %}<div class="alert alert-{{cat}} alert-dismissible">{{msg}}<button class="btn-close" data-bs-dismiss="alert"></button></div>{% endfor %}{% endwith %}
+{{body|safe}}</main>{% if user %}<nav class="mobilebar">{% for n in ["Dashboard","My Farms","Crop Recommendation","AI Farming Assistant"] %}<a href="{{url_for(endpoints[n])}}">✦<br>{{tr(n)}}</a>{% endfor %}</nav>{% endif %}
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script>if('serviceWorker'in navigator){navigator.serviceWorker.register('/service-worker.js').catch(()=>{});}</script></body></html>
+"""
+def page(title,body):
+    return render_template_string(BASE_HTML,title=title,body=render_template_string(body,**{}),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+# ---------- Public and authentication ----------
+@app.route("/")
+def home():
+    if session.get("uid"): return redirect(url_for("dashboard"))
+    body="""<div class="row align-items-center g-4"><div class="col-lg-7"><div class="badge rounded-pill text-bg-success mb-3">AGRICULTURE INTELLIGENCE PLATFORM</div><h1 class="display-4 fw-bold">Smart Farming.<br><span style="color:#6FA66A">Better Decisions.</span></h1><p class="lead muted">Soil-aware crop recommendations, farm planning, weather insights and AI-powered agricultural assistance.</p><a class="btn btn-green btn-lg" href="/register">Create farmer account</a> <a class="btn btn-outline-success btn-lg" href="/login">Login</a></div><div class="col-lg-5"><div class="cardx"><div style="font-size:70px">🌾</div><h4>SmartAgro AI</h4><p class="muted">A practical digital workspace for modern farming.</p><ul><li>Crop recommendations</li><li>Farm and soil records</li><li>Planning and financial tools</li><li>Kannada and English interface</li></ul></div></div></div>"""
+    return render_template_string(BASE_HTML,title="Welcome",body=render_template_string(body),nav=[],endpoints={},user=None)
+@app.route("/register",methods=["GET","POST"])
+def register():
+    if request.method=="POST":
+        name=request.form.get("name","").strip(); email=request.form.get("email","").strip().lower()
+        password=request.form.get("password",""); confirm=request.form.get("confirm","")
+        if len(name)<2 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email): flash("Enter a valid name and email.","danger")
+        elif len(password)<8: flash("Password must contain at least 8 characters.","danger")
+        elif password!=confirm: flash("Passwords do not match.","danger")
+        elif one("SELECT id FROM users WHERE email=?",(email,)): flash("Email already registered.","warning")
+        else:
+            q("INSERT INTO users(name,email,mobile,password_hash,state,district,language,role,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+              (name,email,request.form.get("mobile",""),generate_password_hash(password),request.form.get("state",""),request.form.get("district",""),request.form.get("language","en"),"farmer",stamp()))
+            session["uid"]=one("SELECT id FROM users WHERE email=?",(email,))["id"]; session["lang"]=request.form.get("language","en")
+            session.permanent=True; return redirect(url_for("dashboard"))
+    body="""<div class="row justify-content-center"><div class="col-lg-6"><div class="cardx"><h4>Create farmer account</h4><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><div class="mb-3"><label>Full name</label><input class="form-control" name="name" required></div><div class="mb-3"><label>Email</label><input class="form-control" type="email" name="email" required></div><div class="mb-3"><label>Mobile</label><input class="form-control" name="mobile"></div><div class="row"><div class="col"><label>State</label><input class="form-control" name="state" value="Karnataka"></div><div class="col"><label>District</label><input class="form-control" name="district"></div></div><div class="row mt-3"><div class="col"><label>Password</label><input class="form-control" type="password" name="password" minlength="8" required></div><div class="col"><label>Confirm</label><input class="form-control" type="password" name="confirm" required></div></div><div class="mt-3"><label>Language</label><select class="form-select" name="language"><option value="en">English</option><option value="kn">ಕನ್ನಡ</option></select></div><button class="btn btn-green w-100 mt-4">Register</button></form></div></div></div>"""
+    return render_template_string(BASE_HTML,title="Register",body=render_template_string(body,csrf=csrf),nav=[],endpoints={},user=None)
+@app.route("/login",methods=["GET","POST"])
+def login():
+    if request.method=="POST":
+        u=one("SELECT * FROM users WHERE email=?",(request.form.get("email","").strip().lower(),))
+        if u and check_password_hash(u["password_hash"],request.form.get("password","")):
+            session.clear(); session["uid"]=u["id"]; session["lang"]=u["language"] or "en"; session.permanent=True
+            return redirect(url_for("dashboard"))
+        flash("Invalid email or password.","danger")
+    body="""<div class="row justify-content-center"><div class="col-md-5"><div class="cardx"><h4>Farmer login</h4><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Email</label><input class="form-control mb-3" name="email" type="email" required><label>Password</label><input class="form-control mb-3" name="password" type="password" required><button class="btn btn-green w-100">Login</button></form><p class="mt-3 muted">New farmer? <a href="/register">Register here</a></p></div></div></div>"""
+    return render_template_string(BASE_HTML,title="Login",body=render_template_string(body,csrf=csrf),nav=[],endpoints={},user=None)
+@app.route("/logout")
+def logout(): session.clear(); return redirect(url_for("home"))
+
+# ---------- Dashboard and farms ----------
+@app.route("/dashboard")
+@login_required
+def dashboard():
+    uid=session["uid"]
+    farms=one("SELECT COUNT(*) n FROM farms WHERE user_id=?",(uid,))["n"]
+    area=one("SELECT COALESCE(SUM(area),0) n FROM farms WHERE user_id=?",(uid,))["n"]
+    tasks=one("SELECT COUNT(*) n FROM tasks WHERE user_id=? AND done=0",(uid,))["n"]
+    recs=one("SELECT COUNT(*) n FROM recommendations WHERE user_id=?",(uid,))["n"]
+    recent=allrows("SELECT * FROM tasks WHERE user_id=? ORDER BY due_date LIMIT 5",(uid,))
+    body="""<section class="hero-panel mb-4"><div class="row align-items-center g-3"><div class="col-lg-8"><div class="small text-uppercase fw-bold mb-2" style="letter-spacing:2px;color:#c7e7cd"><span class="pulse-dot me-2"></span> Your farm command centre</div><h1>Grow smarter.<br>Farm with confidence.</h1><p class="muted mb-4">Your fields, insights and farming plans — together in one intelligent workspace.</p><a class="btn btn-light fw-semibold me-2" href="/farms">+ Add your farm</a><a class="btn btn-outline-light" href="/recommendation">Explore crop insights</a></div><div class="col-lg-4 text-center"><div class="hero-leaf" style="font-size:100px">🌱</div><div class="small" style="color:#d9ecdc">SMARTAGRO INTELLIGENCE</div></div></div></section>
+<div class="row g-3 mb-4">{% for label,val,ico in [('Registered farms',farms,'🌾'),('Total land',area,'🗺️'),('Pending activities',tasks,'📅'),('Saved recommendations',recs,'✨')] %}<div class="col-6 col-xl-3"><div class="cardx stat-card"><div class="d-flex justify-content-between"><div class="muted">{{label}}</div><span style="font-size:22px">{{ico}}</span></div><div class="metric mt-2">{{'%.2f'|format(val) if label=='Total land' else val}}</div><div class="muted small">Your farm overview</div></div></div>{% endfor %}</div>
+<div class="row g-3 mb-4"><div class="col-lg-8"><div class="cardx h-100"><div class="d-flex justify-content-between align-items-center mb-3"><div><h5 class="mb-1">Your farming toolkit</h5><div class="muted">Quick access to your most-used tools</div></div><span class="badge rounded-pill text-bg-success">Ready to explore</span></div><div class="row g-2"><div class="col-md-6"><a class="feature-tile text-decoration-none text-reset" href="/recommendation"><span class="feature-icon">🌱</span><span><b>Crop recommendations</b><small class="muted d-block">Find suitable crops from farm inputs</small></span></a></div><div class="col-md-6"><a class="feature-tile text-decoration-none text-reset" href="/weather"><span class="feature-icon">🌤️</span><span><b>Weather insights</b><small class="muted d-block">Check current local conditions</small></span></a></div><div class="col-md-6"><a class="feature-tile text-decoration-none text-reset" href="/satellite-mapping"><span class="feature-icon">🛰️</span><span><b>Land mapping</b><small class="muted d-block">Map and measure your plots</small></span></a></div><div class="col-md-6"><a class="feature-tile text-decoration-none text-reset" href="/modules/digital-twin"><span class="feature-icon">🧬</span><span><b>Digital farm twin</b><small class="muted d-block">Explore farm input scenarios</small></span></a></div></div></div></div><div class="col-lg-4"><div class="cardx h-100"><h5>Upcoming activities</h5><p class="muted small">Stay on top of important farm work.</p>{% if recent %}<ul class="list-unstyled mb-3">{% for t in recent %}<li class="py-2 border-bottom"><b>{{t['title']}}</b><div class="muted small">{{t['due_date']}}</div></li>{% endfor %}</ul>{% else %}<div class="text-center py-4"><div style="font-size:36px">🗓️</div><p class="muted small">No upcoming tasks yet.</p></div>{% endif %}<a class="btn btn-outline-success w-100" href="/calendar">Open farm calendar</a></div></div></div>
+<div class="d-flex align-items-center justify-content-between mb-3"><div><h5 class="mb-1">Explore SmartAgro</h5><div class="muted small">Tools for better farm decisions</div></div><a href="/reports" class="small text-success">View reports →</a></div><div class="row g-3"><div class="col-6 col-lg-3"><a class="feature-tile text-decoration-none text-reset h-100" href="/modules/climate-risk"><span class="feature-icon">🌦️</span><span><b>Climate risk</b><small class="muted d-block">Weather-based screening</small></span></a></div><div class="col-6 col-lg-3"><a class="feature-tile text-decoration-none text-reset h-100" href="/modules/weeds"><span class="feature-icon">🌿</span><span><b>Weed detection</b><small class="muted d-block">Image model screening</small></span></a></div><div class="col-6 col-lg-3"><a class="feature-tile text-decoration-none text-reset h-100" href="/modules/insurance"><span class="feature-icon">🛡️</span><span><b>Crop insurance</b><small class="muted d-block">Coverage and claim guidance</small></span></a></div><div class="col-6 col-lg-3"><a class="feature-tile text-decoration-none text-reset h-100" href="/market-prices"><span class="feature-icon">📈</span><span><b>Market prices</b><small class="muted d-block">Live mandi observations</small></span></a></div></div>"""
+    return render_template("unused") if False else render_template_string(BASE_HTML,title="Dashboard",body=render_template_string(body,farms=farms,area=area,tasks=tasks,recs=recs,recent=recent),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/farms",methods=["GET","POST"])
+@login_required
+def farms():
+    if request.method=="POST":
+        name=request.form.get("name","").strip(); area=num(request.form.get("area"),0,1e7)
+        if not name or area is None: flash("Enter a farm name and valid land area.","danger")
+        else:
+            q("INSERT INTO farms(user_id,name,state,district,village,area,unit,soil,irrigation,water,previous_crops,current_crops,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              (session["uid"],name,request.form.get("state",""),request.form.get("district",""),request.form.get("village",""),area,request.form.get("unit","acre"),request.form.get("soil",""),request.form.get("irrigation",""),request.form.get("water",""),request.form.get("previous",""),request.form.get("current",""),stamp()))
+            flash("Farm saved.","success"); return redirect(url_for("farms"))
+    rows=allrows("SELECT * FROM farms WHERE user_id=? ORDER BY id DESC",(session["uid"],))
+    body="""<div class="row g-3"><div class="col-lg-5"><div class="cardx"><h5>Add a farm</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Farm name</label><input class="form-control mb-2" name="name" required><div class="row"><div class="col"><label>State</label><input class="form-control mb-2" name="state" value="Karnataka"></div><div class="col"><label>District</label><input class="form-control mb-2" name="district"></div></div><label>Village</label><input class="form-control mb-2" name="village"><label>Land area</label><input class="form-control mb-2" name="area" type="number" min="0.01" step="any" required><label>Unit</label><select class="form-select mb-2" name="unit">{% for x in ['acre','hectare','guntha','square meter'] %}<option>{{x}}</option>{% endfor %}</select><label>Soil type</label><select class="form-select mb-2" name="soil">{% for x in ['Alluvial','Black','Red','Laterite','Sandy','Clay','Loamy'] %}<option>{{x}}</option>{% endfor %}</select><label>Irrigation method</label><input class="form-control mb-2" name="irrigation" placeholder="Drip, sprinkler, canal..."><label>Water availability</label><select class="form-select mb-2" name="water"><option>Low</option><option>Moderate</option><option>High</option></select><label>Previous crops</label><input class="form-control mb-2" name="previous"><label>Current crops</label><input class="form-control mb-3" name="current"><button class="btn btn-green w-100">Save farm</button></form></div></div><div class="col-lg-7"><div class="cardx"><h5>Your farms</h5>{% if rows %}<div class="table-responsive"><table class="table"><tr><th>Farm</th><th>Area</th><th>Soil</th><th></th></tr>{% for f in rows %}<tr><td>{{f['name']}}<div class="muted">{{f['district'] or ''}}, {{f['state'] or ''}}</div></td><td>{{f['area']}} {{f['unit']}}</td><td>{{f['soil']}}</td><td><form method="post" action="/farms/{{f['id']}}/delete"><input type="hidden" name="_csrf" value="{{csrf()}}"><button class="btn btn-sm btn-outline-danger" onclick="return confirm('Delete farm?')">Delete</button></form></td></tr>{% endfor %}</table></div>{% else %}<p class="muted">No farms registered yet.</p>{% endif %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="My Farms",body=render_template_string(body,rows=rows,csrf=csrf),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.post("/farms/<int:fid>/delete")
+@login_required
+def delete_farm(fid):
+    if not owned_farm(fid): abort(404)
+    q("DELETE FROM farms WHERE id=? AND user_id=?",(fid,session["uid"])); flash("Farm deleted.","success"); return redirect(url_for("farms"))
+
+# ---------- Crop recommendation ----------
+CROP_GUIDE=[
+("Rice",["Alluvial","Clay","Loamy"],["Kharif"],"High",120,24,28,1000),
+("Maize",["Loamy","Alluvial","Red"],["Kharif","Rabi"],"Moderate",100,18,30,500),
+("Ragi",["Red","Laterite","Loamy"],["Kharif"],"Low",110,18,30,400),
+("Jowar",["Black","Red","Loamy"],["Kharif","Rabi"],"Low",100,20,32,350),
+("Groundnut",["Sandy","Red","Loamy"],["Kharif","Rabi"],"Moderate",110,20,30,500),
+("Cotton",["Black","Alluvial"],["Kharif"],"Moderate",160,21,32,600),
+("Pigeon pea",["Black","Red","Loamy"],["Kharif"],"Low",150,20,32,600),
+("Chickpea",["Black","Loamy"],["Rabi"],"Low",110,15,28,250),
+("Millet",["Sandy","Red","Loamy"],["Kharif","Rabi"],"Low",90,20,34,250),
+("Sugarcane",["Alluvial","Black","Loamy"],["Year-round"],"High",300,20,32,1200),
+("Tomato",["Loamy","Red","Alluvial"],["Rabi","Kharif"],"Moderate",100,18,30,450),
+("Onion",["Loamy","Black","Alluvial"],["Rabi"],"Moderate",120,15,30,350),
+]
+def recommend(data):
+    scored=[]
+    for name,soils,seasons,water,duration,tmin,tmax,rain in CROP_GUIDE:
+        score=50; reasons=[]
+        if data["soil"] in soils: score+=20; reasons.append("soil type is compatible")
+        else: score-=8
+        if data["season"] in seasons or "Year-round" in seasons: score+=12; reasons.append("season is suitable")
+        if data["water"]==water: score+=8; reasons.append("water availability matches the crop profile")
+        elif data["water"]=="Low" and water=="High": score-=15
+        temp=data.get("temp")
+        if temp is not None:
+            if tmin<=temp<=tmax: score+=7; reasons.append("temperature is within the broad preferred range")
+            else: score-=5
+        rainv=data.get("rainfall")
+        if rainv is not None:
+            if abs(rainv-rain)<=max(200,rain*.5): score+=6; reasons.append("rainfall is broadly compatible")
+            else: score-=4
+        score=max(5,min(95,score))
+        scored.append({"crop":name,"score":score,"soil":", ".join(soils),"water":water,"duration":duration,"reasons":reasons or ["general crop profile match"],"limitations":"Actual performance depends on variety, local conditions, soil testing and management."})
+    return sorted(scored,key=lambda x:x["score"],reverse=True)[:5]
+@app.route("/recommendation",methods=["GET","POST"])
+@login_required
+def recommend_page():
+    result=None; inputs=None
+    farms=allrows("SELECT * FROM farms WHERE user_id=?",(session["uid"],))
+    if request.method=="POST":
+        inputs={"farm_id":request.form.get("farm_id") or None,"n":num(request.form.get("n"),0,500),"p":num(request.form.get("p"),0,500),"k":num(request.form.get("k"),0,500),"ph":num(request.form.get("ph"),0,14),"temp":num(request.form.get("temp"),-10,60),"humidity":num(request.form.get("humidity"),0,100),"rainfall":num(request.form.get("rainfall"),0,5000),"soil":request.form.get("soil","Loamy"),"season":request.form.get("season","Kharif"),"water":request.form.get("water","Moderate")}
+        result=recommend(inputs)
+        q("INSERT INTO recommendations(user_id,farm_id,input_json,result_json,method,created_at) VALUES(?,?,?,?,?,?)",(session["uid"],inputs["farm_id"],json.dumps(inputs),json.dumps(result),"Transparent rule-based estimate",stamp()))
+    body="""<div class="row g-3"><div class="col-lg-5"><div class="cardx"><h5>Soil and climate inputs</h5><p class="muted">Enter recent soil-test and local climate values. This build uses a transparent rule-based fallback, not a trained ML model.</p><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Farm</label><select class="form-select mb-2" name="farm_id"><option value="">Not linked</option>{% for f in farms %}<option value="{{f['id']}}">{{f['name']}}</option>{% endfor %}</select><div class="row">{% for key,label in [('n','Nitrogen N'),('p','Phosphorus P'),('k','Potassium K'),('ph','Soil pH'),('temp','Temperature °C'),('humidity','Humidity %'),('rainfall','Rainfall mm')] %}<div class="col-6 mb-2"><label>{{label}}</label><input class="form-control" name="{{key}}" type="number" step="any"></div>{% endfor %}</div><label>Soil type</label><select class="form-select mb-2" name="soil">{% for s in ['Alluvial','Black','Red','Laterite','Sandy','Clay','Loamy'] %}<option>{{s}}</option>{% endfor %}</select><label>Season</label><select class="form-select mb-2" name="season">{% for s in ['Kharif','Rabi','Zaid','Year-round'] %}<option>{{s}}</option>{% endfor %}</select><label>Water availability</label><select class="form-select mb-3" name="water"><option>Low</option><option selected>Moderate</option><option>High</option></select><button class="btn btn-green w-100">Get top five recommendations</button></form></div></div><div class="col-lg-7"><div class="cardx"><h5>Recommendation results</h5>{% if result %}<div class="alert alert-warning">Rule-based estimate — no trained crop ML model is loaded. Scores are relative suitability indicators, not success probabilities.</div>{% for c in result %}<div class="border rounded-3 p-3 mb-2"><div class="d-flex justify-content-between"><h5>{{loop.index}}. {{c.crop}}</h5><b>{{c.score}} / 100</b></div><div class="progress mb-2"><div class="progress-bar" style="width:{{c.score}}%;background:#6FA66A"></div></div><div class="muted">Soils: {{c.soil}} · Water: {{c.water}} · Approx. duration: {{c.duration}} days</div><p class="mb-1">{{c.reasons|join('; ')}}.</p><small class="muted">{{c.limitations}}</small></div>{% endfor %}{% else %}<p class="muted">Submit soil and climate values to see your top five crop options.</p>{% endif %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="Crop Recommendation",body=render_template_string(body,farms=farms,result=result),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+# ---------- Comparison and what-if ----------
+@app.route("/crop/compare",methods=["GET","POST"])
+@login_required
+def compare():
+    selected=[]; rows=[]
+    if request.method=="POST":
+        names=request.form.getlist("crops")
+        selected=[x for x in names if x in [c[0] for c in CROP_GUIDE]][:6]
+        rows=[c for c in CROP_GUIDE if c[0] in selected]
+    body="""<div class="cardx"><h5>Compare crop profiles</h5><p class="muted">Choose at least three crops. This compares general reference profiles, not guaranteed local economics.</p><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><div class="row">{% for c in crops %}<div class="col-md-4 col-6"><label class="border rounded p-2 w-100"><input type="checkbox" name="crops" value="{{c[0]}}" {% if c[0] in selected %}checked{% endif %}> {{c[0]}}</label></div>{% endfor %}</div><button class="btn btn-green mt-3">Compare selected crops</button></form>{% if rows %}<div class="table-responsive mt-4"><table class="table"><tr><th>Crop</th><th>Soil profile</th><th>Water</th><th>Duration</th></tr>{% for c in rows %}<tr><td>{{c[0]}}</td><td>{{', '.join(c[1])}}</td><td>{{c[3]}}</td><td>{{c[4]}} days</td></tr>{% endfor %}</table></div>{% if rows|length<3 %}<div class="alert alert-warning">Select at least three crops for a meaningful comparison.</div>{% endif %}{% endif %}</div>"""
+    return render_template_string(BASE_HTML,title="Crop Comparison",body=render_template_string(body,crops=CROP_GUIDE,rows=rows,selected=selected),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/crop/simulator",methods=["GET","POST"])
+@login_required
+def simulator():
+    result=None
+    if request.method=="POST":
+        data={"soil":request.form.get("soil","Loamy"),"season":request.form.get("season","Kharif"),"water":request.form.get("water","Moderate"),"temp":num(request.form.get("temp"),-10,60),"rainfall":num(request.form.get("rainfall"),0,5000)}
+        result=recommend(data)
+    body="""<div class="row g-3"><div class="col-md-5"><div class="cardx"><h5>Change your scenario</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Soil</label><select class="form-select mb-2" name="soil">{% for s in ['Alluvial','Black','Red','Laterite','Sandy','Clay','Loamy'] %}<option>{{s}}</option>{% endfor %}</select><label>Season</label><select class="form-select mb-2" name="season">{% for s in ['Kharif','Rabi','Zaid','Year-round'] %}<option>{{s}}</option>{% endfor %}</select><label>Water</label><select class="form-select mb-2" name="water"><option>Low</option><option>Moderate</option><option>High</option></select><label>Temperature °C</label><input class="form-control mb-2" name="temp" type="number" step="any" value="27"><label>Rainfall mm</label><input class="form-control mb-3" name="rainfall" type="number" value="600"><button class="btn btn-green">Simulate scenario</button></form></div></div><div class="col-md-7"><div class="cardx"><h5>Scenario results</h5>{% if result %}{% for c in result %}<p><b>{{c.crop}}</b> — {{c.score}}/100 · {{c.water}} water · {{c.duration}} days</p>{% endfor %}<small class="muted">Results are indicative rule-based estimates.</small>{% else %}<p class="muted">Submit a scenario to see updated crop options.</p>{% endif %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="What-If Simulator",body=render_template_string(body,result=result),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+# ---------- Journal and farm calendar ----------
+@app.route("/health-journal",methods=["GET","POST"])
+@login_required
+def journal():
+    if request.method=="POST":
+        crop=request.form.get("crop","").strip(); activity=request.form.get("activity","").strip(); notes=request.form.get("notes","")
+        if crop and activity:
+            q("INSERT INTO journal(user_id,crop,activity,notes,activity_date,created_at) VALUES(?,?,?,?,?,?)",(session["uid"],crop,activity,notes,request.form.get("activity_date") or date.today().isoformat(),stamp())); flash("Journal entry saved.","success")
+    rows=allrows("SELECT * FROM journal WHERE user_id=? ORDER BY activity_date DESC",(session["uid"],))
+    body="""<div class="row g-3"><div class="col-md-4"><div class="cardx"><h5>Record farm activity</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Crop</label><input class="form-control mb-2" name="crop" required><label>Activity</label><select class="form-select mb-2" name="activity">{% for a in ['Sowing','Watering','Fertilizer application','Pest inspection','Weed management','Transplanting','Harvesting','Observation'] %}<option>{{a}}</option>{% endfor %}</select><label>Date</label><input class="form-control mb-2" type="date" name="activity_date" value="{{today}}"><label>Notes</label><textarea class="form-control mb-3" name="notes"></textarea><button class="btn btn-green">Save entry</button></form></div></div><div class="col-md-8"><div class="cardx"><h5>Activity timeline</h5>{% for r in rows %}<div class="border-bottom py-2"><b>{{r['crop']}} · {{r['activity']}}</b><div class="muted">{{r['activity_date']}}</div>{{r['notes']}}</div>{% else %}<p class="muted">No records yet.</p>{% endfor %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="Crop Health Journal",body=render_template_string(body,rows=rows,today=date.today().isoformat()),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/calendar",methods=["GET","POST"])
+@login_required
+def calendar():
+    if request.method=="POST":
+        title=request.form.get("title","").strip(); due=request.form.get("due_date","")
+        try: date.fromisoformat(due)
+        except: due=""
+        if title and due: q("INSERT INTO tasks(user_id,title,kind,due_date,notes,created_at) VALUES(?,?,?,?,?,?)",(session["uid"],title,request.form.get("kind","Farm activity"),due,request.form.get("notes",""),stamp())); flash("Activity added.","success")
+        else: flash("Enter a title and valid date.","danger")
+    if request.method=="POST" and request.form.get("done"):
+        q("UPDATE tasks SET done=1 WHERE id=? AND user_id=?",(request.form.get("done"),session["uid"]))
+        return redirect(url_for("calendar"))
+    rows=allrows("SELECT * FROM tasks WHERE user_id=? ORDER BY due_date",(session["uid"],))
+    body="""<div class="row g-3"><div class="col-md-4"><div class="cardx"><h5>Add activity</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Task</label><input class="form-control mb-2" name="title" required><label>Type</label><select class="form-select mb-2" name="kind"><option>Irrigation</option><option>Sowing</option><option>Fertilizer</option><option>Pest inspection</option><option>Harvest</option><option>Other</option></select><label>Due date</label><input class="form-control mb-2" type="date" name="due_date" required><label>Notes</label><textarea class="form-control mb-3" name="notes"></textarea><button class="btn btn-green">Add task</button></form></div></div><div class="col-md-8"><div class="cardx"><h5>Farm activities</h5>{% for r in rows %}<div class="d-flex justify-content-between border-bottom py-3"><div><b>{{r['title']}}</b> {% if r['done'] %}<span class="badge text-bg-success">Done</span>{% endif %}<div class="muted">{{r['kind']}} · {{r['due_date']}}</div></div>{% if not r['done'] %}<form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><input type="hidden" name="done" value="{{r['id']}}"><button class="btn btn-sm btn-outline-success">Complete</button></form>{% endif %}</div>{% else %}<p class="muted">No activities scheduled.</p>{% endfor %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="Farm Calendar",body=render_template_string(body,rows=rows),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+# ---------- Profit, irrigation, fertilizer, risk and harvest ----------
+@app.route("/profit-calculator",methods=["GET","POST"])
+@login_required
+def profit():
+    result=None
+    if request.method=="POST":
+        keys=["seed","fertilizer","labour","irrigation","machinery","transport","other"]
+        vals={k:num(request.form.get(k,0),0,1e12) for k in keys}
+        production=num(request.form.get("production"),0,1e12); price=num(request.form.get("price"),0,1e12)
+        if None in vals.values() or production is None or price is None: flash("Enter valid non-negative amounts.","danger")
+        else:
+            investment=sum(vals.values()); revenue=production*price
+            result={"costs":vals,"investment":investment,"revenue":revenue,"profit":revenue-investment,"margin":((revenue-investment)/revenue*100 if revenue else 0),"break_even":investment/production if production else 0}
+            q("INSERT INTO expenses(user_id,crop,kind,amount,expense_date,notes) VALUES(?,?,?,?,?,?)",(session["uid"],request.form.get("crop",""),"Total estimated investment",investment,date.today().isoformat(),"Calculated in profit planner"))
+    body="""<div class="row g-3"><div class="col-md-5"><div class="cardx"><h5>Farm financial inputs</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Crop</label><input class="form-control mb-2" name="crop"><div class="row">{% for k in ['seed','fertilizer','labour','irrigation','machinery','transport','other'] %}<div class="col-6 mb-2"><label>{{k|title}} cost (₹)</label><input class="form-control" type="number" min="0" step="any" name="{{k}}" value="0"></div>{% endfor %}</div><label>Expected production (units)</label><input class="form-control mb-2" name="production" type="number" min="0" step="any" required><label>Selling price per unit (₹)</label><input class="form-control mb-3" name="price" type="number" min="0" step="any" required><button class="btn btn-green">Calculate estimate</button></form></div></div><div class="col-md-7"><div class="cardx"><h5>Financial estimate</h5>{% if result %}<div class="row g-2">{% for label,value in [('Investment',result.investment),('Revenue',result.revenue),('Profit / loss',result.profit),('Profit margin %',result.margin),('Break-even price / unit',result.break_even)] %}<div class="col-6"><div class="p-3 bg-light rounded"><div class="muted">{{label}}</div><h4>₹{{'%.2f'|format(value)}}</h4></div></div>{% endfor %}</div><p class="muted mt-3">All values are estimates based on your inputs, not market forecasts.</p>{% else %}<p class="muted">Enter costs, production and selling price.</p>{% endif %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="Profit Calculator",body=render_template_string(body,result=result),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/irrigation",methods=["GET","POST"])
+@login_required
+def irrigation():
+    result=None
+    if request.method=="POST":
+        area=num(request.form.get("area"),0,1e7); mm=num(request.form.get("water_mm"),0,500)
+        efficiency=num(request.form.get("efficiency"),10,100)
+        if None in (area,mm,efficiency): flash("Check the area, water depth and efficiency values.","danger")
+        else:
+            # 1 mm over 1 acre ~= 4.0469 m3; efficiency adjusts gross water.
+            gross=area*4.0469*mm/(efficiency/100)
+            result={"net_m3":area*4.0469*mm,"gross_m3":gross,"litres":gross*1000}
+    body="""<div class="row g-3"><div class="col-md-5"><div class="cardx"><h5>Water requirement estimator</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Area (acres)</label><input class="form-control mb-2" name="area" type="number" step="any" min="0" required><label>Net water depth (mm)</label><input class="form-control mb-2" name="water_mm" type="number" step="any" min="0" required><label>Irrigation efficiency (%)</label><input class="form-control mb-3" name="efficiency" type="number" value="80" min="10" max="100"><button class="btn btn-green">Estimate water</button></form></div></div><div class="col-md-7"><div class="cardx"><h5>Estimated irrigation volume</h5>{% if result %}<h2>{{'%.1f'|format(result.litres)}} litres</h2><p>Gross volume: {{'%.2f'|format(result.gross_m3)}} m³</p><p>Net crop water: {{'%.2f'|format(result.net_m3)}} m³</p>{% else %}<p class="muted">This calculator uses a simplified water-depth conversion. Crop evapotranspiration and effective rainfall must be considered for an operational irrigation plan.</p>{% endif %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="Smart Irrigation",body=render_template_string(body,result=result),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/fertilizer",methods=["GET","POST"])
+@login_required
+def fertilizer():
+    result=None
+    if request.method=="POST":
+        vals=[num(request.form.get(k),0,500) for k in ("n","p","k")]
+        if None in vals: flash("Enter valid NPK values.","danger")
+        else:
+            result=["N appears low" if vals[0]<40 else "N is not flagged as low by this simple screening rule","P appears low" if vals[1]<20 else "P is not flagged as low by this simple screening rule","K appears low" if vals[2]<20 else "K is not flagged as low by this simple screening rule"]
+    body="""<div class="cardx"><h5>Soil nutrient screening</h5><p class="muted">Enter soil-test values in mg/kg if that is the unit on your laboratory report. Thresholds here are illustrative screening flags only; they are not fertilizer dosage recommendations.</p><form method="post" class="row g-2"><input type="hidden" name="_csrf" value="{{csrf()}}">{% for k in ['n','p','k'] %}<div class="col-md-3"><label>{{k|upper}}</label><input class="form-control" name="{{k}}" type="number" step="any" min="0" required></div>{% endfor %}<div class="col-md-3 align-self-end"><button class="btn btn-green">Review nutrients</button></div></form>{% if result %}<hr><ul>{% for x in result %}<li>{{x}}</li>{% endfor %}</ul><div class="alert alert-warning">Obtain a locally calibrated soil-test recommendation before applying fertilizer. Follow label and extension guidance.</div>{% endif %}</div>"""
+    return render_template_string(BASE_HTML,title="Fertilizer Advisor",body=render_template_string(body,result=result),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/pest-risk",methods=["GET","POST"])
+@login_required
+def pest():
+    result=None
+    if request.method=="POST":
+        temp=num(request.form.get("temp"),-10,60); hum=num(request.form.get("humidity"),0,100); rain=num(request.form.get("rain"),0,5000)
+        if None in (temp,hum,rain): flash("Enter valid weather values.","danger")
+        else:
+            score=(30 if 20<=temp<=32 else 10)+(35 if hum>=75 else 15 if hum>=55 else 0)+(25 if rain>=100 else 10 if rain>=40 else 0)
+            result=("High" if score>=70 else "Moderate" if score>=40 else "Low",score)
+    body="""<div class="row g-3"><div class="col-md-5"><div class="cardx"><h5>Weather-based pest risk screening</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Crop</label><input class="form-control mb-2" name="crop"><label>Temperature °C</label><input class="form-control mb-2" name="temp" type="number" step="any" required><label>Humidity %</label><input class="form-control mb-2" name="humidity" type="number" step="any" required><label>Recent rainfall mm</label><input class="form-control mb-3" name="rain" type="number" step="any" required><button class="btn btn-green">Assess risk</button></form></div></div><div class="col-md-7"><div class="cardx"><h5>Risk estimate</h5>{% if result %}<h2>{{result[0]}} risk</h2><p>Screening index: {{result[1]}}/90</p><p class="muted">This is a generic weather-based screening heuristic, not a crop- or pest-specific validated forecast. Inspect fields and consult local agricultural extension guidance.</p>{% else %}<p class="muted">Submit weather conditions to estimate a broad risk category.</p>{% endif %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="Pest Risk",body=render_template_string(body,result=result),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/harvest-planner",methods=["GET","POST"])
+@login_required
+def harvest():
+    result=None
+    if request.method=="POST":
+        try:
+            sow=date.fromisoformat(request.form.get("sowing"))
+            days=int(request.form.get("days"))
+            if days<1 or days>600: raise ValueError()
+            harvest_date=sow+timedelta(days=days); result=(harvest_date,(harvest_date-date.today()).days)
+        except: flash("Enter a valid sowing date and duration (1–600 days).","danger")
+    body="""<div class="cardx"><h5>Harvest window estimator</h5><form method="post" class="row g-2"><input type="hidden" name="_csrf" value="{{csrf()}}"><div class="col-md-4"><label>Sowing date</label><input class="form-control" type="date" name="sowing" required></div><div class="col-md-4"><label>Expected duration (days)</label><input class="form-control" type="number" name="days" min="1" max="600" required></div><div class="col-md-4 align-self-end"><button class="btn btn-green">Estimate harvest</button></div></form>{% if result %}<hr><h3>{{result[0]}}</h3><p>{{result[1]}} days from today (negative means date has passed).</p><p class="muted">Confirm crop variety and maturity using field observations; this is a date estimate only.</p>{% endif %}</div>"""
+    return render_template_string(BASE_HTML,title="Harvest Planner",body=render_template_string(body,result=result),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+# ---------- AI assistant ----------
+def generate_response(prompt, language="en", context=""):
+    if not GROQ_API_KEY: return "AI assistant is not configured. Add GROQ_API_KEY and GROQ_MODEL in your environment. / AI ಸಹಾಯಕವನ್ನು ಬಳಸಲು GROQ_API_KEY ಹೊಂದಿಸಿ."
+    try:
+        import requests
+        system=("You are a careful agricultural assistant. Do not invent live weather, mandi prices, official scheme eligibility or diagnoses. Explain uncertainty and advise local agricultural experts for serious crop loss. Reply in Kannada." if language=="kn" else "You are a careful agricultural assistant. Do not invent live weather, mandi prices, official scheme eligibility or diagnoses. Explain uncertainty and advise local agricultural experts for serious crop loss. Reply in English.")
+        resp=requests.post("https://api.groq.com/openai/v1/chat/completions",headers={"Authorization":f"Bearer {GROQ_API_KEY}","Content-Type":"application/json"},json={"model":GROQ_MODEL,"messages":[{"role":"system","content":system},{"role":"user","content":f"Context: {context}\nQuestion: {prompt}"}],"temperature":0.3},timeout=45)
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
+    except Exception as e:
+        log.exception("Groq request failed")
+        return "AI service is temporarily unavailable. Check API configuration and try again."
+@app.route("/assistant",methods=["GET","POST"])
+@login_required
+def assistant():
+    if request.method=="POST":
+        msg=request.form.get("message","").strip()
+        if not msg or len(msg)>3000: flash("Enter a question under 3000 characters.","warning")
+        else:
+            q("INSERT INTO chat(user_id,role,message,created_at) VALUES(?,?,?,?)",(session["uid"],"user",msg,stamp()))
+            answer=generate_response(msg,session.get("lang","en"))
+            q("INSERT INTO chat(user_id,role,message,created_at) VALUES(?,?,?,?)",(session["uid"],"assistant",answer,stamp()))
+    if request.args.get("clear"):
+        q("DELETE FROM chat WHERE user_id=?",(session["uid"],)); return redirect(url_for("assistant"))
+    messages=allrows("SELECT * FROM chat WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],))
+    body="""<div class="cardx"><div class="d-flex justify-content-between"><div><h5>AI Farming Assistant</h5><p class="muted">Ask about crops, soil, irrigation, pests and farm planning.</p></div><a href="/assistant?clear=1" class="btn btn-sm btn-outline-danger">Clear chat</a></div><div style="max-height:55vh;overflow:auto">{% for m in messages|reverse %}<div class="p-3 rounded mb-2 {% if m['role']=='user' %}bg-light{% else %}border{% endif %}"><b>{{'You' if m['role']=='user' else 'SmartAgro AI'}}</b><div style="white-space:pre-wrap">{{m['message']}}</div></div>{% else %}<p class="muted">Start with: “How can I improve soil health before sowing?”</p>{% endfor %}</div><form method="post" class="mt-3"><input type="hidden" name="_csrf" value="{{csrf()}}"><textarea class="form-control mb-2" name="message" rows="3" maxlength="3000" placeholder="Ask your farming question..." required></textarea><button class="btn btn-green">Send question</button></form></div>"""
+    return render_template_string(BASE_HTML,title="AI Farming Assistant",body=render_template_string(body,messages=messages),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+# ---------- Weather (optional live API) ----------
+@app.route("/weather",methods=["GET","POST"])
+@login_required
+def weather():
+    result=None; city=request.form.get("city","") if request.method=="POST" else ""
+    if request.method=="POST" and city and WEATHER_API_KEY:
+        try:
+            import requests
+            r=requests.get("https://api.openweathermap.org/data/2.5/weather",params={"q":city,"appid":WEATHER_API_KEY,"units":"metric"},timeout=15); r.raise_for_status(); d=r.json()
+            result={"temp":d["main"]["temp"],"humidity":d["main"]["humidity"],"description":d["weather"][0]["description"],"wind":d["wind"]["speed"],"city":city,"live":True}
+        except Exception:
+            flash("Weather provider unavailable or location not found. No live values are shown.","warning")
+    elif request.method=="POST" and not WEATHER_API_KEY: flash("Live weather is not configured. Add WEATHER_API_KEY.","warning")
+    body="""<div class="row g-3"><div class="col-md-5"><div class="cardx"><h5>Weather lookup</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>City or district</label><input class="form-control mb-3" name="city" value="{{city}}" placeholder="e.g. Mysuru" required><button class="btn btn-green">Get live weather</button></form></div></div><div class="col-md-7"><div class="cardx"><h5>Weather conditions</h5>{% if result %}<div class="metric">{{result.temp}}°C</div><h5>{{result.city}} · {{result.description}}</h5><p>Humidity {{result.humidity}}% · Wind {{result.wind}} m/s</p><span class="badge text-bg-success">Live API response</span>{% else %}<p class="muted">No weather observation available. Configure an API key to retrieve current conditions.</p>{% endif %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="Weather Insights",body=render_template_string(body,result=result,city=city),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+# ---------- Crop doctor / weed upload ----------
+def save_image(file):
+    if not file or not file.filename: raise ValueError("Choose an image.")
+    filename=secure_filename(file.filename)
+    ext=filename.rsplit(".",1)[-1].lower() if "." in filename else ""
+    if ext not in ALLOWED_IMAGES or not (file.mimetype or "").startswith("image/"): raise ValueError("Only JPG, PNG or WEBP images are accepted.")
+    name=f"{session['uid']}_{secrets.token_hex(8)}.{ext}"
+    path=UPLOADS/name
+    file.save(path)
+    # Verify actual image structure when Pillow is installed.
+    try:
+        from PIL import Image
+        with Image.open(path) as im: im.verify()
+    except ImportError: pass
+    except Exception:
+        path.unlink(missing_ok=True); raise ValueError("The uploaded file is not a valid image.")
+    return name
+@app.route("/crop-doctor",methods=["GET","POST"])
+@login_required
+def doctor():
+    msg=None; image=None; diagnosis=None
+    if request.method=="POST":
+        try:
+            image=save_image(request.files.get("photo"))
+            model_path=MODELS/"disease_model.joblib"
+            if model_path.exists():
+                try:
+                    import joblib, numpy as np
+                    from PIL import Image
+                    im=Image.open(UPLOADS/image).convert("RGB").resize((224,224))
+                    features=np.asarray(im,dtype="float32").reshape(1,-1)/255.0
+                    model=joblib.load(model_path); probs=model.predict_proba(features)[0]; idx=int(np.argmax(probs)); confidence=float(probs[idx]); label=str(model.classes_[idx])
+                    if confidence>=0.65: diagnosis=f"Model output: {label} ({confidence:.1%} confidence). This is an AI screening result, not a confirmed diagnosis."
+                    else: msg=f"Model abstained: highest class confidence was {confidence:.1%}, below the 65% threshold. Please seek local expert inspection."
+                except Exception: log.exception("Disease model inference failed"); msg="Disease model is present but incompatible. Expected a joblib classifier with predict_proba, 224×224 RGB flattened input and documented class labels."
+            else: msg="Image saved. No trained disease classifier is installed, so the app has not generated an automated diagnosis. Add a validated models/disease_model.joblib to enable inference."
+        except Exception as e: flash(str(e),"danger")
+    body="""<div class='row g-3'><div class='col-md-6'><div class='cardx'><h5>Crop image screening</h5><p class='muted'>Upload a clear leaf image. Supported model contract: joblib classifier with predict_proba, 224×224 RGB flattened input and classes_. Low confidence results are rejected.</p><form method='post' enctype='multipart/form-data'><input type='hidden' name='_csrf' value='{{csrf()}}'><input class='form-control mb-3' type='file' name='photo' accept='image/*' capture='environment' required><button class='btn btn-green'>Analyze image</button></form>{% if image %}<img class='img-fluid rounded mt-3' src='/uploads/{{image}}'>{% endif %}</div></div><div class='col-md-6'><div class='cardx'><h5>Screening result</h5>{% if diagnosis %}<div class='alert alert-info'>{{diagnosis}}</div>{% endif %}{% if msg %}<div class='alert alert-warning'>{{msg}}</div>{% endif %}<p class='muted'>A model output must be checked against field symptoms and local agronomist advice. Do not apply pesticide solely from this screen.</p><h6>Expert resources</h6><a href='https://mkisan.gov.in/' target='_blank'>mKisan advisory ↗</a> · <a href='https://kvk.icar.gov.in/' target='_blank'>Find an ICAR KVK ↗</a></div></div></div>"""
+    return render_template_string(BASE_HTML,title="AI Crop Doctor",body=render_template_string(body,msg=msg,image=image,diagnosis=diagnosis),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/uploads/<path:filename>")
+@login_required
+def uploaded(filename):
+    # Restrict access to files named with the current user's id.
+    if not filename.startswith(str(session["uid"])+"_"): abort(404)
+    return send_from_directory(UPLOADS,filename)
+
+# ---------- Community ----------
+@app.route("/community",methods=["GET","POST"])
+@login_required
+def community():
+    if request.method=="POST":
+        content=request.form.get("content","").strip()
+        if content and len(content)<=2000: q("INSERT INTO posts(user_id,content,created_at) VALUES(?,?,?)",(session["uid"],content,stamp())); flash("Post published.","success")
+    posts=allrows("SELECT posts.*,users.name FROM posts JOIN users ON users.id=posts.user_id ORDER BY posts.id DESC LIMIT 50")
+    body="""<div class="row g-3"><div class="col-md-4"><div class="cardx"><h5>Share with farmers</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><textarea class="form-control mb-3" name="content" maxlength="2000" rows="5" placeholder="Ask a question or share a farming experience..." required></textarea><button class="btn btn-green">Publish post</button></form></div></div><div class="col-md-8"><div class="cardx"><h5>Recent discussions</h5>{% for p in posts %}<div class="border-bottom py-3"><b>{{p['name']}}</b><div class="muted">{{p['created_at']}}</div><p class="mb-0">{{p['content']}}</p></div>{% else %}<p class="muted">No community posts yet.</p>{% endfor %}</div></div></div>"""
+    return render_template_string(BASE_HTML,title="Community Hub",body=render_template_string(body,posts=posts),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+# ---------- Reports ----------
+@app.route("/reports",methods=["GET","POST"])
+@login_required
+def reports():
+    link=None
+    if request.method=="POST":
+        try:
+            from reportlab.lib.pagesizes import A4
+            from reportlab.pdfgen import canvas
+            filename=f"farm_summary_{session['uid']}_{secrets.token_hex(4)}.pdf"
+            path=REPORTS/filename
+            c=canvas.Canvas(str(path),pagesize=A4)
+            c.setTitle("SmartAgro AI Farm Summary")
+            c.setFont("Helvetica-Bold",18); c.drawString(50,800,"SmartAgro AI")
+            c.setFont("Helvetica",10); c.drawString(50,780,"Smart Farming. Better Decisions. Sustainable Future.")
+            u=current_user(); c.drawString(50,750,f"Farmer: {u['name']}"); c.drawString(50,735,f"Generated: {stamp()}")
+            fs=allrows("SELECT name,area,unit,soil,state,district FROM farms WHERE user_id=?",(session["uid"],))
+            y=700; c.setFont("Helvetica-Bold",13); c.drawString(50,y,"Registered farms"); y-=25
+            c.setFont("Helvetica",10)
+            for f in fs:
+                c.drawString(55,y,f"{f['name']} | {f['area']} {f['unit']} | {f['soil'] or 'Soil not entered'}"); y-=18
+                if y<70: c.showPage(); y=800
+            c.save(); link=filename
+        except ImportError: flash("Install ReportLab using pip install reportlab.","danger")
+        except Exception: log.exception("PDF generation failed"); flash("Could not generate PDF report.","danger")
+    body="""<div class="cardx"><h5>Farm summary report</h5><p class="muted">Generate a PDF containing your profile and registered farm summary. Additional report types can be added as their datasets are populated.</p><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><button class="btn btn-green">Generate PDF</button></form>{% if link %}<div class="alert alert-success mt-3">Report generated. <a href="/reports/download/{{link}}">Download PDF</a></div>{% endif %}</div>"""
+    return render_template_string(BASE_HTML,title="Reports",body=render_template_string(body,link=link),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/reports/download/<filename>")
+@login_required
+def download_report(filename):
+    if not filename.startswith(f"farm_summary_{session['uid']}_"): abort(404)
+    return send_from_directory(REPORTS,filename,as_attachment=True)
+
+# ---------- Settings and admin ----------
+@app.route("/settings")
+@login_required
+def settings():
+    u=current_user()
+    body="""<div class="cardx"><h5>Account settings</h5><p><b>Name:</b> {{u['name']}}</p><p><b>Email:</b> {{u['email']}}</p><p><b>Role:</b> {{u['role']}}</p><p><b>Language:</b> {{u['language']}}</p><p class="muted">Change the interface language using the EN / ಕನ್ನಡ controls in the top bar.</p></div>"""
+    return render_template_string(BASE_HTML,title="Settings",body=render_template_string(body,u=u),nav=NAV,endpoints=ENDPOINTS,user=u)
+@app.route("/admin")
+@admin_required
+def admin():
+    stats={k:one(sql)["n"] for k,sql in {"Users":"SELECT COUNT(*) n FROM users","Farms":"SELECT COUNT(*) n FROM farms","Recommendations":"SELECT COUNT(*) n FROM recommendations","Community posts":"SELECT COUNT(*) n FROM posts"}.items()}
+    body="""<div class="row g-3">{% for k,v in stats.items() %}<div class="col-md-3"><div class="cardx"><div class="muted">{{k}}</div><div class="metric">{{v}}</div></div></div>{% endfor %}</div><div class="alert alert-info mt-3">Administrator access is available only to accounts explicitly promoted by an administrator through a controlled database operation. No default admin password is created.</div>"""
+    return render_template_string(BASE_HTML,title="Dashboard",body=render_template_string(body,stats=stats),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+# ---------- Extended planning and inventory modules ----------
+MODULES = {
+    "seed": "Seed Selection", "rotation": "Crop Rotation", "intercropping": "Intercropping",
+    "weeds": "Weed Detection", "yield-prediction": "Yield Prediction", "market-prices": "Market Prices",
+    "government-schemes": "Government Schemes", "storage": "Storage Management",
+    "digital-twin": "Digital Twin", "climate-risk": "Climate Risk", "insurance": "Crop Insurance"
+}
+
+@app.route("/modules/<module>", methods=["GET", "POST"])
+@login_required
+def module_workspace(module):
+    if module not in MODULES: abort(404)
+    title = MODULES[module]
+    uid = session["uid"]
+    farms = allrows("SELECT id,name FROM farms WHERE user_id=? ORDER BY name", (uid,))
+    result = None
+    if module == "government-schemes":
+        schemes=[("PM-KISAN Samman Nidhi","Central","Income support for eligible farmer families; exclusions and land records apply.","https://pmkisan.gov.in/"),("Pradhan Mantri Fasal Bima Yojana","Central","Crop insurance; notified crops, areas and enrolment windows vary by season.","https://pmfby.gov.in/"),("Kisan Credit Card","Central","Agricultural credit through participating banks, subject to bank assessment.","https://www.myscheme.gov.in/"),("Soil Health Card","Central","Soil testing and nutrient-management recommendations.","https://soilhealth.dac.gov.in/"),("Per Drop More Crop","Central / State","Micro-irrigation support through state implementation and current guidelines.","https://pmksy.gov.in/"),("Karnataka agriculture services","State – Karnataka","Check state agriculture and horticulture schemes and current notifications.","https://raitamitra.karnataka.gov.in/")]
+        state=request.args.get("state","Karnataka")[:60]; category=request.args.get("category","Small / marginal farmer")[:60]; land=request.args.get("land","")
+        body="""<div class='hero-panel mb-3'><span class='small' style='color:#c7e7cd'>FARMER SUPPORT DIRECTORY</span><h2 class='mt-2'>Discover support for your farm.</h2><p class='muted mb-0'>Browse official scheme starting points and prepare the details you may need before applying.</p></div><div class='cardx mb-3'><h5>Scheme discovery profile</h5><form class='row g-2'><div class='col-md-4'><label>State</label><input class='form-control' name='state' value='{{state}}'></div><div class='col-md-4'><label>Farmer category</label><select class='form-select' name='category'><option {% if category=='Small / marginal farmer' %}selected{% endif %}>Small / marginal farmer</option><option {% if category=='Other cultivator' %}selected{% endif %}>Other cultivator</option><option {% if category=='Tenant / sharecropper' %}selected{% endif %}>Tenant / sharecropper</option></select></div><div class='col-md-2'><label>Land (acres)</label><input class='form-control' name='land' type='number' min='0' step='any' value='{{land}}'></div><div class='col-md-2 d-flex align-items-end'><button class='btn btn-green w-100'>Update profile</button></div></form><p class='muted small mt-2 mb-0'>This profile helps organise your search; it does not determine eligibility. Each scheme has separate official rules and verification.</p></div><div class='cardx'><div class='d-flex justify-content-between align-items-center mb-3'><div><h5 class='mb-1'>Official scheme directory</h5><span class='muted small'>Check current rules, deadlines and documents with the department.</span></div><span class='badge text-bg-success'>India</span></div><input id='ss' class='form-control mb-3' placeholder='Search by scheme or benefit'><div class='row g-3'>{% for n,l,d,u in schemes %}<div class='col-md-6 sc'><div class='feature-tile h-100'><div class='feature-icon'>🏛️</div><div><span class='badge bg-success'>{{l}}</span><h5 class='mt-2'>{{n}}</h5><p class='muted'>{{d}}</p><a href='{{u}}' target='_blank' rel='noopener'>Official portal ↗</a></div></div></div>{% endfor %}</div></div><script>document.getElementById('ss').oninput=e=>document.querySelectorAll('.sc').forEach(x=>x.hidden=!x.innerText.toLowerCase().includes(e.target.value.toLowerCase()));</script>"""
+        return render_template_string(BASE_HTML,title=title,body=render_template_string(body,schemes=schemes,state=state,category=category,land=land),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+    if module == "market-prices":
+        rows=[]; error=None; commodity=request.args.get('commodity','Onion')[:60]; state=request.args.get('state','Karnataka')[:60]; district=request.args.get('district','')[:60]
+        if MARKET_API_KEY:
+            try:
+                import requests
+                params={'api-key':MARKET_API_KEY,'format':'json','limit':100,'filters[commodity]':commodity,'filters[state]':state}
+                if district: params['filters[district]']=district
+                rr=requests.get('https://api.data.gov.in/resource/'+MARKET_RESOURCE_ID,params=params,timeout=15); rr.raise_for_status(); rows=rr.json().get('records',[])
+                if not rows: error='No records returned for these filters.'
+            except Exception: log.exception('Mandi API failure'); error='Live market provider request failed; verify key, resource ID and connectivity.'
+        else: error='Live feed needs DATA_GOV_IN_API_KEY in .env. No sample or fabricated live prices are shown.'
+        body="""<div class='cardx mb-3'><h5>Live mandi prices · data.gov.in</h5><form class='row g-2'><div class='col-md-4'><label>Commodity</label><input class='form-control' name='commodity' value='{{commodity}}'></div><div class='col-md-3'><label>State</label><input class='form-control' name='state' value='{{state}}'></div><div class='col-md-3'><label>District</label><input class='form-control' name='district' value='{{district}}'></div><div class='col-md-2 d-flex align-items-end'><button class='btn btn-green'>Fetch</button></div></form><small class='muted'>Provider-reported observations; check market and arrival date before trading.</small></div>{% if error %}<div class='alert alert-warning'>{{error}}</div>{% endif %}{% if rows %}<div class='cardx table-responsive'><table class='table'><tr><th>Market</th><th>Commodity</th><th>Min ₹/qtl</th><th>Max ₹/qtl</th><th>Modal ₹/qtl</th><th>Date</th></tr>{% for r in rows %}<tr><td>{{r.get('market','')}}</td><td>{{r.get('commodity','')}} / {{r.get('variety','')}}</td><td>{{r.get('min_price','')}}</td><td>{{r.get('max_price','')}}</td><td>{{r.get('modal_price','')}}</td><td>{{r.get('arrival_date','')}}</td></tr>{% endfor %}</table></div>{% endif %}<a href='https://agmarknet.gov.in/' target='_blank' rel='noopener'>Official Agmarknet portal ↗</a>"""
+        return render_template_string(BASE_HTML,title=title,body=render_template_string(body,rows=rows,error=error,commodity=commodity,state=state,district=district),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+    if module == "yield-prediction":
+        estimate=None; method='';
+        if request.method=='POST':
+            a=num(request.form.get('area'),.01,100000); b=num(request.form.get('baseline'),.01,100000); w=num(request.form.get('weather'),.3,1.3); sf=num(request.form.get('soil'),.3,1.2)
+            if None not in (a,b,w,sf):
+                modelpath=MODELS/'yield_model.joblib'
+                try:
+                    if modelpath.exists():
+                        import joblib; estimate=float(joblib.load(modelpath).predict([[a,b,w,sf]])[0]); method='Installed local model; expected output unit is quintals.'
+                    else: estimate=a*b*w*sf; method='Scenario estimate only: area × baseline yield × weather factor × soil factor. Not an ML prediction.'
+                except Exception: flash('Installed yield model failed. Confirm its feature order and training target.','danger')
+        body="""<div class='row g-3'><div class='col-lg-5'><div class='cardx'><h5>Yield estimate</h5><p class='muted'>Use local historic baseline yield. If models/yield_model.joblib exists, the compatible model is used; otherwise a transparent scenario calculation is shown.</p><form method='post'><input type='hidden' name='_csrf' value='{{csrf()}}'><label>Area (acres)</label><input class='form-control mb-2' name='area' type='number' min='.01' step='any' required><label>Baseline yield per acre (quintals)</label><input class='form-control mb-2' name='baseline' type='number' min='.01' step='any' required><label>Weather factor (0.3–1.3)</label><input class='form-control mb-2' name='weather' type='number' min='.3' max='1.3' step='.01' value='1'><label>Soil factor (0.3–1.2)</label><input class='form-control mb-3' name='soil' type='number' min='.3' max='1.2' step='.01' value='1'><button class='btn btn-green'>Estimate</button></form></div></div><div class='col-lg-7'><div class='cardx'><h5>Result</h5>{% if estimate is not none %}<h2 class='text-success'>{{'%.2f'|format(estimate)}} quintals</h2><p>{{method}}</p>{% else %}<p class='muted'>Enter farm values to calculate.</p>{% endif %}<hr><small>For real ML forecasts, train and validate a regional model with multi-season crop yield records. Expected feature order: area_acres, baseline_yield_per_acre, weather_factor, soil_factor.</small></div></div></div>"""
+        return render_template_string(BASE_HTML,title=title,body=render_template_string(body,estimate=estimate,method=method),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+    if module == "weeds":
+        msg=None; image=None; diagnosis=None
+        if request.method=="POST":
+            try:
+                image=save_image(request.files.get("photo"))
+                model_path=MODELS/"weed_model.joblib"
+                if model_path.exists():
+                    import joblib, numpy as np
+                    from PIL import Image
+                    im=Image.open(UPLOADS/image).convert("RGB").resize((224,224))
+                    model=joblib.load(model_path)
+                    features=np.asarray(im,dtype="float32").reshape(1,-1)/255.0
+                    if not hasattr(model,"predict_proba"): raise ValueError("Weed model must expose predict_proba.")
+                    probs=model.predict_proba(features)[0]; idx=int(np.argmax(probs)); confidence=float(probs[idx]); label=str(model.classes_[idx])
+                    if confidence>=0.65: diagnosis=f"Model screening: {label} ({confidence:.1%} confidence). Confirm species and growth stage with a local agronomist."
+                    else: msg=f"Model abstained: confidence {confidence:.1%} is below the 65% threshold."
+                else:
+                    msg="Image uploaded successfully, but no validated models/weed_model.joblib is installed. No species prediction has been fabricated."
+            except Exception as exc: flash(str(exc),"danger")
+        body="""<div class='row g-3'><div class='col-lg-5'><div class='cardx'><span class='badge text-bg-success mb-2'>IMAGE SCREENING</span><h5>Weed image assessment</h5><p class='muted'>Upload a clear image of the weed or affected crop area. A compatible, locally validated classifier is required for species-level output.</p><form method='post' enctype='multipart/form-data'><input type='hidden' name='_csrf' value='{{csrf()}}'><input class='form-control mb-3' type='file' name='photo' accept='image/*' capture='environment' required><button class='btn btn-green'>Assess image</button></form>{% if image %}<img class='img-fluid rounded mt-3' src='/uploads/{{image}}' alt='Uploaded weed image'>{% endif %}</div></div><div class='col-lg-7'><div class='cardx'><h5>Assessment</h5>{% if diagnosis %}<div class='alert alert-info'>{{diagnosis}}</div>{% elif msg %}<div class='alert alert-warning'>{{msg}}</div>{% else %}<p class='muted'>Your image assessment will appear here.</p>{% endif %}<hr><small class='muted'>Model contract: models/weed_model.joblib, predict_proba(), 224×224 RGB flattened input and class labels. Do not apply herbicide solely from an image classification.</small></div></div></div>"""
+        return render_template_string(BASE_HTML,title=title,body=render_template_string(body,msg=msg,image=image,diagnosis=diagnosis),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+    if module == "digital-twin":
+        twin=None
+        if request.method=="POST":
+            area=num(request.form.get("area"),.01,100000); temp=num(request.form.get("temp"),-5,60); water=num(request.form.get("water"),0,100); soil=num(request.form.get("soil"),0,100); nutrient=num(request.form.get("nutrient"),0,100)
+            if None not in (area,temp,water,soil,nutrient):
+                # Transparent scenario index, not a calibrated crop-yield model.
+                heat=max(0,min(1,(temp-28)/20)); water_gap=max(0,(70-water)/70); soil_gap=max(0,(65-soil)/65); nutrient_gap=max(0,(60-nutrient)/60)
+                score=max(0,min(100,100-(heat*22+water_gap*32+soil_gap*24+nutrient_gap*22)*100/100))
+                twin={"area":area,"score":round(score),"water_gap":round(water_gap*100),"heat":round(heat*100),"soil_gap":round(soil_gap*100),"nutrient_gap":round(nutrient_gap*100)}
+            else: flash("Enter valid values for every field.","danger")
+        body="""<div class='hero-panel mb-3'><span class='small text-uppercase' style='color:#c7e7cd'>SCENARIO LAB</span><h2 class='mt-2'>Your farm, in a digital workspace.</h2><p class='muted mb-0'>Adjust field assumptions and see a transparent management-screening score. Connect sensors and validate crop coefficients before treating it as a true digital twin.</p></div><div class='row g-3'><div class='col-lg-5'><div class='cardx'><h5>Farm scenario inputs</h5><form method='post'><input type='hidden' name='_csrf' value='{{csrf()}}'><label>Farm area (acres)</label><input class='form-control mb-2' name='area' type='number' min='.01' step='any' required><label>Average temperature (°C)</label><input class='form-control mb-2' name='temp' type='number' min='-5' max='60' step='any' value='27' required><label>Water availability (%)</label><input class='form-control mb-2' name='water' type='number' min='0' max='100' value='70' required><label>Soil condition (%)</label><input class='form-control mb-2' name='soil' type='number' min='0' max='100' value='65' required><label>Nutrient sufficiency (%)</label><input class='form-control mb-3' name='nutrient' type='number' min='0' max='100' value='60' required><button class='btn btn-green w-100'>Run farm scenario</button></form></div></div><div class='col-lg-7'><div class='cardx'><h5>Scenario dashboard</h5>{% if twin %}<div class='display-4 fw-bold text-success'>{{twin.score}}<small class='fs-6'> / 100</small></div><p class='muted'>Input-based farm condition screening score — not a measured sensor index or yield forecast.</p><div class='progress mb-3' style='height:12px'><div class='progress-bar bg-success' style='width:{{twin.score}}%'></div></div><div class='row g-2'>{% for label,val in [('Water gap',twin.water_gap),('Heat pressure',twin.heat),('Soil gap',twin.soil_gap),('Nutrient gap',twin.nutrient_gap)] %}<div class='col-6'><div class='p-3 rounded-3' style='background:#f1f7f1'><small class='muted'>{{label}}</small><h4>{{val}}%</h4></div></div>{% endfor %}</div>{% else %}<p class='muted py-5'>Enter your farm assumptions to explore a scenario.</p>{% endif %}<small class='muted d-block mt-3'>For calibrated simulation, connect field sensors and validated crop/soil coefficients.</small></div></div></div>"""
+        return render_template_string(BASE_HTML,title=title,body=render_template_string(body,twin=twin),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+    if module == "climate-risk":
+        weather=None; error=None
+        if request.method=="POST":
+            city=request.form.get("city","").strip()[:80]; crop=request.form.get("crop","").strip()[:60]; stage=request.form.get("stage","").strip()[:60]
+            if city and WEATHER_API_KEY:
+                try:
+                    import requests
+                    resp=requests.get("https://api.openweathermap.org/data/2.5/weather",params={"q":city,"appid":WEATHER_API_KEY,"units":"metric"},timeout=15)
+                    resp.raise_for_status(); d=resp.json(); temp=float(d["main"]["temp"]); humidity=float(d["main"]["humidity"]); wind=float(d.get("wind",{}).get("speed",0)); rain=float(d.get("rain",{}).get("1h",0))
+                    flags=[]
+                    if temp>=35: flags.append("High temperature: review heat stress and irrigation timing.")
+                    if humidity>=85: flags.append("High humidity: monitor fungal disease conditions.")
+                    if wind>=10: flags.append("Strong wind: review spraying and field operations.")
+                    if rain>=10: flags.append("Heavy recent rain: inspect drainage and waterlogging.")
+                    if not flags: flags.append("No threshold alert from the current observation; continue routine crop monitoring.")
+                    weather={"city":city,"crop":crop,"stage":stage,"temp":temp,"humidity":humidity,"wind":wind,"rain":rain,"flags":flags,"description":d.get("weather",[{}])[0].get("description","")}
+                except Exception: log.exception("Climate weather lookup failed"); error="Weather provider unavailable. Check city name, API key and provider quota."
+            elif not WEATHER_API_KEY: error="Add WEATHER_API_KEY in Render Environment to retrieve current weather observations."
+            else: error="Enter a city or district."
+        body="""<div class='row g-3'><div class='col-lg-5'><div class='cardx'><span class='badge text-bg-success mb-2'>LIVE WEATHER SCREENING</span><h5>Climate risk assessment</h5><p class='muted'>Uses current OpenWeather observations and transparent alert thresholds. This is not a seasonal forecast or crop-specific disease model.</p><form method='post'><input type='hidden' name='_csrf' value='{{csrf()}}'><label>City / district</label><input class='form-control mb-2' name='city' placeholder='e.g. Mysuru' required><label>Crop</label><input class='form-control mb-2' name='crop' placeholder='e.g. tomato'><label>Crop stage</label><select class='form-select mb-3' name='stage'><option>Vegetative</option><option>Flowering</option><option>Fruiting</option><option>Harvest</option></select><button class='btn btn-green w-100'>Assess current conditions</button></form></div></div><div class='col-lg-7'><div class='cardx'><h5>Climate watch</h5>{% if error %}<div class='alert alert-warning'>{{error}}</div>{% endif %}{% if weather %}<div class='d-flex justify-content-between'><div><div class='muted'>{{weather.city}} · {{weather.description}}</div><div class='metric'>{{weather.temp}}°C</div></div><div class='text-end'><b>{{weather.crop or 'Crop not specified'}}</b><div class='muted'>{{weather.stage}}</div></div></div><div class='row g-2 my-3'><div class='col-4'><div class='p-3 rounded-3 bg-light'><small>Humidity</small><h5>{{weather.humidity}}%</h5></div></div><div class='col-4'><div class='p-3 rounded-3 bg-light'><small>Wind</small><h5>{{weather.wind}} m/s</h5></div></div><div class='col-4'><div class='p-3 rounded-3 bg-light'><small>Rain (1h)</small><h5>{{weather.rain}} mm</h5></div></div></div>{% for flag in weather.flags %}<div class='alert alert-info py-2'>{{flag}}</div>{% endfor %}{% else %}<p class='muted py-5'>Submit a location to retrieve current weather conditions.</p>{% endif %}<small class='muted'>Use local agricultural extension advice for crop-specific decisions.</small></div></div></div>"""
+        return render_template_string(BASE_HTML,title=title,body=render_template_string(body,weather=weather,error=error),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+    if module == "insurance":
+        screening=None
+        if request.method=="POST":
+            state=request.form.get("state","").strip(); crop=request.form.get("crop","").strip(); season=request.form.get("season","").strip(); land=num(request.form.get("land"),.01,100000); farmer=request.form.get("farmer_type","")
+            if state and crop and season and land is not None:
+                screening={"state":state,"crop":crop,"season":season,"land":land,"farmer":farmer}
+            else: flash("Complete the required fields with a valid land area.","warning")
+        body="""<div class='row g-3'><div class='col-lg-5'><div class='cardx'><h5>Crop insurance readiness check</h5><p class='muted'>Organise details before checking the current notified crop, area, enrolment dates and premium with the official scheme portal.</p><form method='post'><input type='hidden' name='_csrf' value='{{csrf()}}'><label>State</label><input class='form-control mb-2' name='state' value='Karnataka' required><label>Crop</label><input class='form-control mb-2' name='crop' required><label>Season</label><select class='form-select mb-2' name='season'><option>Kharif</option><option>Rabi</option><option>Summer</option></select><label>Land area (acres)</label><input class='form-control mb-2' name='land' type='number' min='.01' step='any' required><label>Farmer category</label><select class='form-select mb-3' name='farmer_type'><option>Owner cultivator</option><option>Tenant / sharecropper</option><option>Other</option></select><button class='btn btn-green w-100'>Prepare my checklist</button></form></div></div><div class='col-lg-7'><div class='cardx'><h5>Application checklist</h5>{% if screening %}<div class='alert alert-success'>Details prepared for {{screening.crop}}, {{screening.season}} · {{screening.state}}.</div>{% endif %}<ul class='list-group list-group-flush'><li class='list-group-item'>Confirm crop and area are notified for your district and season.</li><li class='list-group-item'>Check enrolment window and premium on the official portal.</li><li class='list-group-item'>Keep land records / tenancy documents, bank details and identity documents ready as applicable.</li><li class='list-group-item'>For crop loss, notify the insurer / designated channel within the applicable deadline.</li></ul><a class='btn btn-green mt-3' href='https://pmfby.gov.in/' target='_blank' rel='noopener'>Open PMFBY official portal ↗</a><p class='muted small mt-3'>This is a preparation checklist, not an eligibility decision, policy quote or claim approval.</p></div></div></div>"""
+        return render_template_string(BASE_HTML,title=title,body=render_template_string(body,screening=screening),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+    if module == "storage":
+        if request.method == "POST":
+            action = request.form.get("action", "add")
+            if action == "delete":
+                q("DELETE FROM stock WHERE id=? AND user_id=?", (request.form.get("stock_id"), uid))
+                flash("Stock record deleted.", "success")
+                return redirect(url_for("storage"))
+            crop = request.form.get("crop", "").strip()
+            qty = num(request.form.get("quantity"), 0.0001, 1e9)
+            farm_id = request.form.get("farm_id") or None
+            if farm_id and not owned_farm(farm_id): abort(404)
+            if not crop or qty is None:
+                flash("Enter a crop name and a positive quantity.", "danger")
+            else:
+                q("INSERT INTO stock(user_id,farm_id,crop,quantity,unit,location,harvest_date,notes) VALUES(?,?,?,?,?,?,?,?)",
+                  (uid, farm_id, crop, qty, request.form.get("unit", "kg"), request.form.get("location", "").strip(), request.form.get("harvest_date") or None, request.form.get("notes", "").strip()))
+                flash("Harvest stock saved.", "success")
+                return redirect(url_for("storage"))
+        records = allrows("SELECT stock.*,farms.name farm_name FROM stock LEFT JOIN farms ON farms.id=stock.farm_id WHERE stock.user_id=? ORDER BY stock.id DESC", (uid,))
+        body = '''<div class="row g-3"><div class="col-lg-5"><div class="cardx"><h5>Add harvest stock</h5><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Crop / commodity</label><input class="form-control mb-2" name="crop" required maxlength="100"><label>Quantity</label><input class="form-control mb-2" type="number" min="0.0001" step="any" name="quantity" required><label>Unit</label><select class="form-select mb-2" name="unit"><option>kg</option><option>quintal</option><option>tonne</option><option>bags</option><option>litre</option></select><label>Farm</label><select class="form-select mb-2" name="farm_id"><option value="">Not linked</option>{% for f in farms %}<option value="{{f.id}}">{{f.name}}</option>{% endfor %}</select><label>Storage location</label><input class="form-control mb-2" name="location"><label>Harvest date</label><input class="form-control mb-2" type="date" name="harvest_date"><label>Notes</label><textarea class="form-control mb-3" name="notes" rows="2"></textarea><button class="btn btn-green">Save stock</button></form></div></div><div class="col-lg-7"><div class="cardx"><h5>My stored produce</h5>{% if records %}<div class="table-responsive"><table class="table"><thead><tr><th>Crop</th><th>Quantity</th><th>Farm / location</th><th></th></tr></thead><tbody>{% for r in records %}<tr><td>{{r.crop}}<div class="muted">{{r.harvest_date or ''}}</div></td><td>{{r.quantity}} {{r.unit}}</td><td>{{r.farm_name or '—'}}<div class="muted">{{r.location or ''}}</div></td><td><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><input type="hidden" name="action" value="delete"><input type="hidden" name="stock_id" value="{{r.id}}"><button class="btn btn-sm btn-outline-danger">Delete</button></form></td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="muted">No stock recorded yet.</p>{% endif %}</div></div></div><p class="muted mt-3">Record keeping only: storage-loss alerts, grading and warehouse sensor integrations are not connected.</p>'''
+        return render_template_string(BASE_HTML,title=title,body=render_template_string(body,farms=farms,records=records),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+    if module in ("seed", "rotation", "intercropping"):
+        if request.method == "POST":
+            farm_id = request.form.get("farm_id") or None
+            if farm_id and not owned_farm(farm_id): abort(404)
+            crop = request.form.get("crop", "").strip()
+            if not crop:
+                flash("Enter a crop name to save this plan.", "danger")
+            else:
+                details = {k: request.form.get(k, "").strip() for k in ("season", "previous_crop", "next_crop", "companion", "region", "notes")}
+                q("INSERT INTO farm_plans(user_id,farm_id,plan_type,title,details,created_at) VALUES(?,?,?,?,?,?)",
+                  (uid, farm_id, module, crop, json.dumps(details, ensure_ascii=False), stamp()))
+                flash("Farm plan saved.", "success")
+                return redirect(url_for({"seed":"seed","rotation":"rotation","intercropping":"intercropping"}[module]))
+        plans = allrows("SELECT farm_plans.*,farms.name farm_name FROM farm_plans LEFT JOIN farms ON farms.id=farm_plans.farm_id WHERE farm_plans.user_id=? AND farm_plans.plan_type=? ORDER BY farm_plans.id DESC", (uid,module))
+        if module == "seed":
+            heading="Seed planning record"; intro="Record crop, season and local variety research. Use certified seed sources and verify variety suitability with KVK or the state agriculture department; this app does not rank unverified brands or varieties."
+            fields='''<label>Season</label><select class="form-select mb-2" name="season"><option>Kharif</option><option>Rabi</option><option>Summer</option><option>Perennial</option></select><label>Region / district</label><input class="form-control mb-2" name="region"><label>Variety research notes</label><textarea class="form-control mb-2" name="notes"></textarea>'''
+        elif module == "rotation":
+            heading="Crop rotation planner"; intro="A basic planning aid. Rotate botanical families where practical; local soil, water, disease history and extension advice take precedence. The app stores your sequence but does not predict yield."
+            fields='''<label>Previous crop</label><input class="form-control mb-2" name="previous_crop"><label>Planned next crop</label><input class="form-control mb-2" name="next_crop"><label>Season</label><input class="form-control mb-2" name="season"><label>Notes</label><textarea class="form-control mb-2" name="notes"></textarea>'''
+        else:
+            heading="Intercropping plan"; intro="Record a proposed companion crop and discuss row spacing, maturity, water and nutrient competition with local extension guidance before planting."
+            fields='''<label>Companion crop</label><input class="form-control mb-2" name="companion"><label>Season</label><input class="form-control mb-2" name="season"><label>Planting / spacing notes</label><textarea class="form-control mb-2" name="notes"></textarea>'''
+        body='''<div class="row g-3"><div class="col-lg-5"><div class="cardx"><h5>{{heading}}</h5><p class="muted">{{intro}}</p><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Primary crop</label><input class="form-control mb-2" name="crop" required><label>Farm</label><select class="form-select mb-2" name="farm_id"><option value="">Not linked</option>{% for f in farms %}<option value="{{f.id}}">{{f.name}}</option>{% endfor %}</select>{{fields|safe}}<button class="btn btn-green">Save plan</button></form></div></div><div class="col-lg-7"><div class="cardx"><h5>Saved plans</h5>{% for p in plans %}<div class="border-bottom py-2"><b>{{p.title}}</b><div class="muted">{{p.farm_name or 'No farm linked'}} · {{p.created_at}}</div><pre class="small text-wrap mb-1">{{p.details}}</pre></div>{% else %}<p class="muted">No plans saved yet.</p>{% endfor %}</div></div></div>'''
+        return render_template_string(BASE_HTML,title=title,body=render_template_string(body,heading=heading,intro=intro,fields=fields,farms=farms,plans=plans),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+    # Models, public market feeds and official catalogues are intentionally not faked.
+    descriptions = {
+      "weeds":("Weed detection model status","No trained weed image classifier is bundled. Upload-based classification must wait for a validated crop/region-specific model and test dataset."),
+      "yield-prediction":("Yield prediction model status","No validated local yield dataset or trained regression model is installed. Numerical yield forecasts are therefore disabled."),
+      "market-prices":("Live mandi data status","Live prices require a supported provider, market mapping and API credentials. No sample values are displayed as current prices."),
+      "government-schemes":("Official scheme information","Scheme eligibility and deadlines change. Verify details on official government portals; this application does not determine eligibility."),
+      "digital-twin":("Digital farm simulation","A calibrated digital twin requires plot geometry, sensor data and validated crop coefficients. This workspace does not fabricate measurements."),
+      "climate-risk":("Climate risk status","Location-specific risk requires reliable forecast data and crop-stage models. Configure weather data before using a forecast-based workflow."),
+      "insurance":("Crop insurance information","This is an educational information page. Premiums, enrolment windows, eligibility and claims are decided by the applicable insurer and scheme."),
+    }
+    heading, description = descriptions[module]
+    body='''<div class="cardx"><h5>{{heading}}</h5><p>{{description}}</p><div class="alert alert-warning mb-0">Status: external data or validated model not configured. The application will not display invented predictions or live values.</div></div>'''
+    return render_template_string(BASE_HTML,title=title,body=render_template_string(body,heading=heading,description=description),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+
+@app.route('/satellite-mapping', methods=['GET','POST'])
+@login_required
+def satellite_mapping():
+    uid=session['uid']; farms=allrows('SELECT id,name FROM farms WHERE user_id=?',(uid,)); saved=allrows('SELECT farm_plots.*,farms.name farm_name FROM farm_plots LEFT JOIN farms ON farms.id=farm_plots.farm_id WHERE farm_plots.user_id=? ORDER BY farm_plots.id DESC',(uid,))
+    if request.method=='POST':
+        try:
+            fid=request.form.get('farm_id') or None
+            if fid and not owned_farm(fid): abort(404)
+            geo=json.loads(request.form['geojson']); pts=geo['coordinates'][0]
+            if geo.get('type')!='Polygon' or len(pts)<4 or len(pts)>1000: raise ValueError()
+            import math
+            rad=6378137; total=sum(math.radians(pts[i+1][0]-pts[i][0])*(2+math.sin(math.radians(pts[i][1]))+math.sin(math.radians(pts[i+1][1]))) for i in range(len(pts)-1)); acres=abs(total)*rad*rad/2/4046.8564224
+            if not 0<acres<100000: raise ValueError()
+            q('INSERT INTO farm_plots(user_id,farm_id,name,geojson,area_acres,created_at) VALUES(?,?,?,?,?,?)',(uid,fid,request.form.get('name','Mapped plot')[:100],json.dumps(geo),acres,stamp())); flash(f'Boundary saved; calculated area {acres:.3f} acres. Verify against official survey records.','success'); return redirect(url_for('satellite_mapping'))
+        except Exception: flash('Invalid boundary. Draw a closed polygon and retry.','danger')
+    body="""<div class='cardx mb-3'><h5>Satellite land mapping</h5><p class='muted'>Switch between satellite imagery and street map, then draw your farm boundary. This is user-drawn mapping, not automatic cadastral parcel detection or a legal survey.</p><div class='row g-2'><div class='col-md-4'><label>Plot name</label><input id='pn' class='form-control' value='My plot'></div><div class='col-md-4'><label>Farm</label><select id='fid' class='form-select'><option value=''>Not linked</option>{% for f in farms %}<option value='{{f.id}}'>{{f.name}}</option>{% endfor %}</select></div><div class='col-md-4 d-flex align-items-end'><button id='save' class='btn btn-green w-100'>Save boundary</button></div></div><div id='map' style='height:470px;border-radius:12px;margin-top:14px'></div><p class='mt-2'>Area: <b id='area'>Draw a polygon</b></p><form id='f' method='post'><input type='hidden' name='_csrf' value='{{csrf()}}'><input type='hidden' name='name' id='n'><input type='hidden' name='farm_id' id='fi'><input type='hidden' name='geojson' id='gj'></form></div><div class='cardx'><h5>Saved boundaries</h5>{% for p in saved %}<p class='border-bottom pb-2'><b>{{p.name}}</b> · {{'%.3f'|format(p.area_acres)}} acres · {{p.farm_name or 'Unlinked farm'}}</p>{% else %}<p class='muted'>No boundaries saved.</p>{% endfor %}</div><link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'><link rel='stylesheet' href='https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css'><script src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'></script><script src='https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js'></script><script>(function(){let m=L.map('map').setView([15.3,75.7],7),s=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri'}),o=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'});s.addTo(m);L.control.layers({'Satellite':s,'Street':o}).addTo(m);let g=new L.FeatureGroup().addTo(m);m.addControl(new L.Control.Draw({draw:{polygon:{allowIntersection:false},rectangle:false,circle:false,circlemarker:false,marker:false,polyline:false},edit:{featureGroup:g}}));m.on(L.Draw.Event.CREATED,e=>{g.clearLayers();g.addLayer(e.layer);let a=e.layer.getLatLngs()[0],v=0,R=6378137;for(let i=0;i<a.length;i++){let p=a[i],n=a[(i+1)%a.length];v+=(n.lng-p.lng)*Math.PI/180*(2+Math.sin(p.lat*Math.PI/180)+Math.sin(n.lat*Math.PI/180));}document.getElementById('area').textContent=(Math.abs(v)*R*R/2/4046.8564).toFixed(3)+' acres';});document.getElementById('save').onclick=()=>{let l=g.getLayers()[0];if(!l){alert('Draw a boundary first');return;}document.getElementById('n').value=document.getElementById('pn').value;document.getElementById('fi').value=document.getElementById('fid').value;document.getElementById('gj').value=JSON.stringify(l.toGeoJSON().geometry);document.getElementById('f').submit();};})();</script>"""
+    return render_template_string(BASE_HTML,title='Satellite Land Mapping',body=render_template_string(body,farms=farms,saved=saved),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+@app.route('/groundwater', methods=['GET','POST'])
+@login_required
+def groundwater():
+    r=None
+    if request.method=='POST':
+        a=num(request.form.get('area'),.01,100000); rain=num(request.form.get('rain'),0,5000); rc=num(request.form.get('recharge'),0,1); ro=num(request.form.get('runoff'),0,1)
+        if None not in (a,rain,rc,ro) and rc+ro<=1:
+            vol=a*4046.8564224*rain/1000; r={'rain':vol,'recharge':vol*rc,'runoff':vol*ro,'other':vol*(1-rc-ro)}
+        else: flash('Invalid inputs; recharge and runoff fractions must total no more than 1.','danger')
+    body="""<div class='row g-3'><div class='col-lg-5'><div class='cardx'><h5>Groundwater / recharge screening</h5><p class='muted'>Calculate a rainfall-volume scenario using your assumptions. This does not measure aquifer level, borewell yield or water quality.</p><form method='post'><input type='hidden' name='_csrf' value='{{csrf()}}'><label>Area (acres)</label><input class='form-control mb-2' name='area' type='number' min='.01' step='any' required><label>Annual rainfall (mm)</label><input class='form-control mb-2' name='rain' type='number' min='0' max='5000' step='any' required><label>Potential recharge fraction</label><input class='form-control mb-2' name='recharge' type='number' min='0' max='1' step='.01' value='.15' required><label>Runoff fraction</label><input class='form-control mb-3' name='runoff' type='number' min='0' max='1' step='.01' value='.25' required><button class='btn btn-green'>Calculate</button></form></div></div><div class='col-lg-7'><div class='cardx'><h5>Annual water balance (m³)</h5>{% if r %}<div class='row g-3'>{% for k,v in r.items() %}<div class='col-6'><div class='p-3 bg-light rounded text-capitalize'>{{k}}<h4>{{'{:,.0f}'.format(v)}}</h4></div></div>{% endfor %}</div><div class='alert alert-warning mt-3'>Screening estimate only. Use CGWB / India-WRIS hydrogeological and observation-well data and local expert assessment for groundwater decisions.</div>{% else %}<p class='muted'>Enter farm area, rainfall and assumed fractions.</p>{% endif %}<a href='https://cgwb.gov.in/' target='_blank'>Central Ground Water Board ↗</a> · <a href='https://indiawris.gov.in/' target='_blank'>India-WRIS ↗</a></div></div></div>"""
+    return render_template_string(BASE_HTML,title='Groundwater Intelligence',body=render_template_string(body,r=r),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+
+# Named endpoint aliases used by the navigation and friendly URLs.
+for route, endpoint, module in [
+    ("/seed-selection","seed","seed"),("/crop-rotation","rotation","rotation"),
+    ("/intercropping","intercropping","intercropping"),("/weed-detection","weeds","weeds"),
+    ("/yield-prediction","yield_page","yield-prediction"),("/market-prices","market","market-prices"),
+    ("/government-schemes","schemes","government-schemes"),("/storage","storage","storage"),
+    ("/digital-twin","digital_twin","digital-twin"),("/climate-risk","climate","climate-risk"),
+    ("/insurance","insurance","insurance")]:
+    app.add_url_rule(route, endpoint=endpoint, view_func=login_required(lambda module=module: module_workspace(module)))
+
+# ---------- PWA ----------
+@app.route("/manifest.json")
+def manifest():
+    return jsonify({"name":"SmartAgro AI","short_name":"SmartAgro","start_url":"/","display":"standalone","background_color":"#F5F8F1","theme_color":"#245C3A","description":APP_TAGLINE,"icons":[{"src":"/static/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]})
+@app.route("/service-worker.js")
+def service_worker():
+    js="""const CACHE='smartagro-shell-v1';const SHELL=['/','/offline','/manifest.json','/static/icon.svg'];self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL))));self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(fetch(e.request).then(r=>{if(r.ok&&new URL(e.request.url).origin===location.origin){const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));}return r;}).catch(()=>caches.match(e.request).then(r=>r||caches.match('/offline'))));});"""
+    return app.response_class(js,mimetype="application/javascript")
+@app.route("/offline")
+def offline():
+    return "<h2>SmartAgro AI is offline</h2><p>Previously cached pages may be available. Live weather and AI services need an internet connection.</p>"
+
+@app.errorhandler(403)
+def forbidden(e): return "Access denied.",403
+@app.errorhandler(404)
+def missing(e): return "Page not found.",404
+@app.errorhandler(413)
+def too_large(e): return "Upload too large. Maximum size is 8 MB.",413
+
+if __name__=="__main__":
+    app.run(host="0.0.0.0",port=int(os.getenv("PORT","5000")),debug=os.getenv("FLASK_DEBUG","false").lower()=="true")
