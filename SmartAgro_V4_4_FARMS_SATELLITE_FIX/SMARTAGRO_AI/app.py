@@ -1,0 +1,1488 @@
+"""
+SmartAgro AI — Intelligent Crop Recommendation & Smart Farming Platform
+Single-file Flask application. Run: python app.py
+
+Core working modules: authentication, farms, soil records, rule-based crop
+recommendations (clearly labelled), crop comparison, what-if simulator,
+farm journal/tasks, irrigation estimate, fertilizer advisory, profit calculator,
+pest/climate risk estimates, harvest planning, community posts, Groq assistant,
+optional live weather, PDF report, bilingual UI and PWA routes.
+
+Optional ML models/data are never represented as operational unless present.
+"""
+import os, re, json, sqlite3, secrets, logging, mimetypes, base64, csv, io, shutil
+import requests
+from pathlib import Path
+from datetime import datetime, date, timedelta
+from functools import wraps
+
+from flask import (Flask, g, request, redirect, url_for, session, flash,
+                   render_template_string, jsonify, abort, send_file,
+                   send_from_directory)
+from werkzeug.security import generate_password_hash, check_password_hash
+from crop_catalog import CROP_CATALOG, crop_slug
+from crop_intelligence import rank as _intelligence_rank
+from district_crop_context import district_crop_context
+from werkzeug.utils import secure_filename
+from dotenv import load_dotenv
+
+BASE = Path(__file__).resolve().parent
+APP_TAGLINE = "Smart Farming. Better Decisions. Sustainable Future."
+load_dotenv(BASE / ".env")
+
+# Put all writable application data on a persistent volume in production.
+# Example for Render: mount a persistent disk at /var/data and set DATA_DIR=/var/data.
+DATA_DIR = Path(os.getenv("DATA_DIR", str(BASE / "data"))).expanduser().resolve()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "smartagro.db"
+UPLOADS = DATA_DIR / "uploads"
+REPORTS = DATA_DIR / "reports"
+MODELS = BASE / "models"
+for p in (UPLOADS, REPORTS, MODELS): p.mkdir(parents=True, exist_ok=True)
+
+# One-time migration from both historical layouts: project-root files and
+# the V3.x default ./data directory. This prevents a fresh registration screen
+# when an existing Render deployment is moved onto a persistent disk.
+_legacy_dbs = [BASE / "smartagro.db", BASE / "data" / "smartagro.db"]
+if not DB_PATH.exists():
+    for _legacy_db in _legacy_dbs:
+        if _legacy_db.exists() and _legacy_db.resolve() != DB_PATH:
+            shutil.copy2(_legacy_db, DB_PATH)
+            break
+# Preserve the session-signing key when DATA_DIR is changed.
+_new_key = DATA_DIR / ".secret_key"
+if not _new_key.exists():
+    for _old_key in (BASE / ".secret_key", BASE / "data" / ".secret_key"):
+        if _old_key.exists() and _old_key.resolve() != _new_key.resolve():
+            shutil.copy2(_old_key, _new_key)
+            try: os.chmod(_new_key, 0o600)
+            except OSError: pass
+            break
+for _folder in ("uploads", "reports"):
+    _new = DATA_DIR / _folder
+    for _old in (BASE / _folder, BASE / "data" / _folder):
+        if _old.exists() and _old.resolve() != _new.resolve():
+            for _item in _old.iterdir():
+                _dest = _new / _item.name
+                if not _dest.exists():
+                    if _item.is_dir(): shutil.copytree(_item, _dest)
+                    else: shutil.copy2(_item, _dest)
+
+# Flask's default session is signed with SECRET_KEY. Never generate a new key
+# on each process start: doing so logs every user out after a restart.
+def load_or_create_secret_key():
+    configured = os.getenv("SECRET_KEY", "").strip()
+    if configured and configured != "replace-with-a-long-random-secret":
+        return configured
+    key_file = DATA_DIR / ".secret_key"
+    try:
+        key = key_file.read_text(encoding="utf-8").strip()
+        if key:
+            return key
+    except FileNotFoundError:
+        pass
+    key = secrets.token_urlsafe(48)
+    try:
+        fd = os.open(str(key_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(key)
+        return key
+    except FileExistsError:  # Another worker created it at the same time.
+        return key_file.read_text(encoding="utf-8").strip()
+
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=load_or_create_secret_key(),
+    MAX_CONTENT_LENGTH=8 * 1024 * 1024,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+    SESSION_REFRESH_EACH_REQUEST=True,
+)
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("smartagro")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
+WEATHER_API_KEY = os.getenv("WEATHER_API_KEY", "")
+MARKET_API_KEY = os.getenv("DATA_GOV_IN_API_KEY", os.getenv("MARKET_API_KEY", ""))
+MARKET_RESOURCE_ID = os.getenv("MARKET_RESOURCE_ID", "9ef84268-d588-465a-a308-a864a43d0070").strip()
+MARKET_API_BASE_URL = os.getenv("MARKET_API_BASE_URL", "https://api.data.gov.in/resource").rstrip('/')
+ALLOWED_IMAGES = {"jpg", "jpeg", "png", "webp"}
+
+# ---------- Translations ----------
+T = {
+"en": {
+"Dashboard":"Dashboard","My Farms":"My Farms","Crop Recommendation":"Crop Recommendation",
+"Crop Comparison":"Crop Comparison","What-If Simulator":"What-If Simulator",
+"AI Crop Doctor":"AI Crop Doctor","Crop Health Journal":"Crop Health Journal",
+"Weather Insights":"Weather Insights","Smart Irrigation":"Smart Irrigation",
+"Fertilizer Advisor":"Fertilizer Advisor","Seed Selection":"Seed Selection",
+"Crop Rotation":"Crop Rotation","Intercropping":"Intercropping","Pest Risk":"Pest Risk",
+"Weed Detection":"Weed Detection","Yield Prediction":"Yield Prediction",
+"Profit Calculator":"Profit Calculator","Market Prices":"Market Prices",
+"Government Schemes":"Government Schemes","Storage Management":"Storage Management",
+"Harvest Planner":"Harvest Planner","Farm Calendar":"Farm Calendar",
+"Digital Twin":"Digital Twin","Climate Risk":"Climate Risk","Crop Insurance":"Crop Insurance",
+"AI Farming Assistant":"AI Farming Assistant","Community Hub":"Community Hub",
+"Reports":"Reports","Crop Photo Library":"Crop Photo Library","Settings":"Settings","Login":"Login","Register":"Register",
+"Logout":"Logout","Save":"Save","Add farm":"Add farm","Farm name":"Farm name",
+"Welcome to SmartAgro AI":"Welcome to SmartAgro AI","English":"English","Kannada":"Kannada",
+"Name":"Full name","Email":"Email","Password":"Password","Mobile":"Mobile number",
+"State":"State","District":"District","Language":"Preferred language",
+"Land area":"Land area","Soil type":"Soil type","Season":"Season","Water availability":"Water availability",
+"Get recommendations":"Get recommendations","No records yet.":"No records yet."
+},
+"kn": {
+"Dashboard":"ಡ್ಯಾಶ್‌ಬೋರ್ಡ್","My Farms":"ನನ್ನ ಹೊಲಗಳು","Crop Recommendation":"ಬೆಳೆ ಶಿಫಾರಸು",
+"Crop Comparison":"ಬೆಳೆ ಹೋಲಿಕೆ","What-If Simulator":"ಪರ್ಯಾಯ ಸಿಮ್ಯುಲೇಟರ್",
+"AI Crop Doctor":"AI ಬೆಳೆ ವೈದ್ಯ","Crop Health Journal":"ಬೆಳೆ ಆರೋಗ್ಯ ದಿನಚರಿ",
+"Weather Insights":"ಹವಾಮಾನ ಮಾಹಿತಿ","Smart Irrigation":"ಸ್ಮಾರ್ಟ್ ನೀರಾವರಿ",
+"Fertilizer Advisor":"ಗೊಬ್ಬರ ಸಲಹೆಗಾರ","Seed Selection":"ಬೀಜ ಆಯ್ಕೆ",
+"Crop Rotation":"ಬೆಳೆ ಪರಿವರ್ತನೆ","Intercropping":"ಅಂತರ ಬೆಳೆ","Pest Risk":"ಕೀಟ ಅಪಾಯ",
+"Weed Detection":"ಕಳೆ ಪತ್ತೆ","Yield Prediction":"ಇಳುವರಿ ಮುನ್ಸೂಚನೆ",
+"Profit Calculator":"ಲಾಭ ಲೆಕ್ಕಾಚಾರ","Market Prices":"ಮಾರುಕಟ್ಟೆ ಬೆಲೆ",
+"Government Schemes":"ಸರ್ಕಾರಿ ಯೋಜನೆಗಳು","Storage Management":"ಸಂಗ್ರಹ ನಿರ್ವಹಣೆ",
+"Harvest Planner":"ಕೊಯ್ಲು ಯೋಜನೆ","Farm Calendar":"ಕೃಷಿ ಕ್ಯಾಲೆಂಡರ್",
+"Digital Twin":"ಡಿಜಿಟಲ್ ಫಾರ್ಮ್","Climate Risk":"ಹವಾಮಾನ ಅಪಾಯ","Crop Insurance":"ಬೆಳೆ ವಿಮೆ",
+"AI Farming Assistant":"AI ಕೃಷಿ ಸಹಾಯಕ","Community Hub":"ರೈತರ ಸಮುದಾಯ",
+"Reports":"ವರದಿಗಳು","Settings":"ಸೆಟ್ಟಿಂಗ್‌ಗಳು","Login":"ಲಾಗಿನ್","Register":"ನೋಂದಣಿ",
+"Logout":"ಲಾಗ್‌ಔಟ್","Save":"ಉಳಿಸಿ","Add farm":"ಹೊಲ ಸೇರಿಸಿ","Farm name":"ಹೊಲದ ಹೆಸರು",
+"Welcome to SmartAgro AI":"ಸ್ಮಾರ್ಟ್‌ಅಗ್ರೋ AI ಗೆ ಸ್ವಾಗತ","English":"ಇಂಗ್ಲಿಷ್","Kannada":"ಕನ್ನಡ",
+"Name":"ಪೂರ್ಣ ಹೆಸರು","Email":"ಇಮೇಲ್","Password":"ಪಾಸ್‌ವರ್ಡ್","Mobile":"ಮೊಬೈಲ್ ಸಂಖ್ಯೆ",
+"State":"ರಾಜ್ಯ","District":"ಜಿಲ್ಲೆ","Language":"ಆದ್ಯತೆಯ ಭಾಷೆ",
+"Land area":"ಭೂಮಿಯ ವಿಸ್ತೀರ್ಣ","Soil type":"ಮಣ್ಣಿನ ವಿಧ","Season":"ಋತು","Water availability":"ನೀರಿನ ಲಭ್ಯತೆ",
+"Get recommendations":"ಬೆಳೆ ಶಿಫಾರಸು ಪಡೆಯಿರಿ","No records yet.":"ಇನ್ನೂ ದಾಖಲೆಗಳಿಲ್ಲ."
+}}
+def tr(s): return T.get(session.get("lang","en"), T["en"]).get(s,s)
+@app.context_processor
+def inject(): return {"tr":tr, "lang":session.get("lang","en"), "year":date.today().year}
+@app.route("/language/<code>")
+def language(code):
+    if code not in ("en","kn"): abort(400)
+    session["lang"]=code
+    return redirect(request.referrer or url_for("dashboard"))
+
+# ---------- Database ----------
+def db():
+    if "db" not in g:
+        g.db=sqlite3.connect(DB_PATH, timeout=30)
+        g.db.row_factory=sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys=ON")
+        g.db.execute("PRAGMA journal_mode=WAL")
+        g.db.execute("PRAGMA synchronous=NORMAL")
+    return g.db
+@app.teardown_appcontext
+def close_db(exc):
+    c=g.pop("db",None)
+    if c: c.close()
+def q(sql, args=()):
+    cur=db().execute(sql,args); db().commit(); return cur
+def one(sql,args=()): return db().execute(sql,args).fetchone()
+def allrows(sql,args=()): return db().execute(sql,args).fetchall()
+def stamp(): return datetime.now().isoformat(timespec="seconds")
+def init_db():
+    db().executescript("""
+    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,mobile TEXT,password_hash TEXT NOT NULL,state TEXT,district TEXT,language TEXT DEFAULT 'en',role TEXT DEFAULT 'farmer',created_at TEXT);
+    CREATE TABLE IF NOT EXISTS farms(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL,state TEXT,district TEXT,village TEXT,area REAL DEFAULT 0,unit TEXT DEFAULT 'acre',soil TEXT,irrigation TEXT,water TEXT,previous_crops TEXT,current_crops TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS soil_records(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER REFERENCES farms(id) ON DELETE CASCADE,n REAL,p REAL,k REAL,ph REAL,temp REAL,humidity REAL,rainfall REAL,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS recommendations(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,input_json TEXT,result_json TEXT,method TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS saved_results(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,module TEXT NOT NULL,title TEXT NOT NULL,input_json TEXT,result_json TEXT,created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS ix_saved_results_user ON saved_results(user_id,created_at);
+    CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,title TEXT,kind TEXT,due_date TEXT,done INTEGER DEFAULT 0,notes TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,crop TEXT,activity TEXT,notes TEXT,photo TEXT,activity_date TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,crop TEXT,kind TEXT,amount REAL,expense_date TEXT,notes TEXT);
+    CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,content TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY,post_id INTEGER REFERENCES posts(id) ON DELETE CASCADE,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,comment TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS stock(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER,crop TEXT,quantity REAL,unit TEXT,location TEXT,harvest_date TEXT,notes TEXT);
+    CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,role TEXT,message TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS farm_plans(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER REFERENCES farms(id) ON DELETE CASCADE,plan_type TEXT NOT NULL,title TEXT NOT NULL,details TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS farm_plots(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,farm_id INTEGER REFERENCES farms(id) ON DELETE CASCADE,name TEXT NOT NULL,geojson TEXT NOT NULL,area_acres REAL,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS service_providers(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,name TEXT NOT NULL,service_type TEXT NOT NULL,phone TEXT NOT NULL,state TEXT,district TEXT,village TEXT,address TEXT,latitude REAL,longitude REAL,capacity TEXT,price TEXT,details TEXT,active INTEGER DEFAULT 1,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS service_bookings(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,provider_id INTEGER NOT NULL REFERENCES service_providers(id) ON DELETE CASCADE,service_date TEXT,quantity TEXT,location TEXT,notes TEXT,status TEXT DEFAULT 'Requested',created_at TEXT);
+    CREATE TABLE IF NOT EXISTS groundwater_observations(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,latitude REAL NOT NULL,longitude REAL NOT NULL,depth_m REAL NOT NULL,observation_date TEXT,well_name TEXT,source TEXT,created_at TEXT);
+    CREATE TABLE IF NOT EXISTS uploaded_files(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,original_name TEXT NOT NULL,stored_name TEXT NOT NULL,relative_path TEXT NOT NULL,mime_type TEXT,size_bytes INTEGER NOT NULL,created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS ix_uploaded_files_user ON uploaded_files(user_id,created_at);
+    CREATE INDEX IF NOT EXISTS ix_farms_user ON farms(user_id);
+    CREATE INDEX IF NOT EXISTS ix_tasks_user_date ON tasks(user_id,due_date);
+    CREATE INDEX IF NOT EXISTS ix_journal_user_date ON journal(user_id,activity_date);
+    CREATE TABLE IF NOT EXISTS activity_log(
+        id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        event TEXT NOT NULL, path TEXT, ip_hint TEXT, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS ix_activity_created ON activity_log(created_at);
+    """)
+    # Promote only the explicitly configured administrator email; public registration
+    # always creates farmer accounts and cannot self-assign admin privileges.
+    admin_email = os.getenv("SMARTAGRO_ADMIN_EMAIL", "").strip().lower()
+    if admin_email:
+        db().execute("UPDATE users SET role='admin' WHERE lower(email)=?", (admin_email,))
+    db().commit()
+with app.app_context(): init_db()
+
+@app.after_request
+def record_admin_activity(response):
+    # Record only authenticated page/API activity; never store query strings,
+    # form values, passwords, or uploaded file contents.
+    uid = session.get("uid")
+    if uid and request.endpoint not in {"static"} and not request.path.startswith("/api/"):
+        try:
+            db().execute(
+                "INSERT INTO activity_log(user_id,event,path,ip_hint,created_at) VALUES(?,?,?,?,?)",
+                (uid, request.method, request.path[:180],
+                 (request.remote_addr or "")[:48], stamp())
+            )
+            db().commit()
+        except Exception:
+            log.exception("Could not record activity")
+    return response
+
+
+# ---------- Location and weather services ----------
+def weather_for_location(lat=None, lon=None, city=None):
+    """Fetch live conditions from Open-Meteo; no API key is required."""
+    try:
+        import requests
+        if (lat is None or lon is None) and city:
+            parts=[part.strip() for part in str(city).split(",") if part.strip()]
+            queries=[str(city).strip()] + list(reversed(parts))
+            places=[]; place_row=None
+            for query_text in dict.fromkeys(queries):
+                geo=requests.get("https://geocoding-api.open-meteo.com/v1/search",params={"name":query_text,"count":5,"language":"en","format":"json","countryCode":"IN"},timeout=12)
+                geo.raise_for_status(); places=geo.json().get("results") or []
+                if places:
+                    place_row=next((p for p in places if p.get("country_code")=="IN"),places[0]); break
+            if not place_row: return None, "Location not found. Enter a nearby town or district name."
+            lat=float(place_row["latitude"]); lon=float(place_row["longitude"]); place=place_row.get("name",city)
+        elif lat is not None and lon is not None: place="Your current location"
+        else: return None, "Allow location access or choose a saved farm."
+        r=requests.get("https://api.open-meteo.com/v1/forecast",params={"latitude":lat,"longitude":lon,"current":"temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,weather_code","daily":"temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum","forecast_days":7,"timezone":"auto"},timeout=12); r.raise_for_status(); d=r.json(); cur=d.get("current",{})
+        code=int(cur.get("weather_code",0)); desc={0:"clear sky",1:"mainly clear",2:"partly cloudy",3:"overcast",45:"fog",48:"depositing rime fog",51:"light drizzle",61:"slight rain",63:"moderate rain",65:"heavy rain",71:"slight snow",80:"rain showers",95:"thunderstorm"}.get(code,"changing conditions")
+        return {"place":place,"temp":round(float(cur.get("temperature_2m",0)),1),"humidity":int(cur.get("relative_humidity_2m",0)),"rain":round(float(cur.get("precipitation",0)),1),"wind":round(float(cur.get("wind_speed_10m",0))/3.6,1),"description":desc,"lat":lat,"lon":lon,"days":d.get('daily',{}).get('time',[])[:3],"max_temps":d.get('daily',{}).get('temperature_2m_max',[])[:3],"min_temps":d.get('daily',{}).get('temperature_2m_min',[])[:3],"rain_probs":d.get('daily',{}).get('precipitation_probability_max',[])[:3]}, None
+    except Exception:
+        log.exception("Open-Meteo lookup failed"); return None, "Live weather could not be fetched. Check internet connectivity and try again."
+
+def user_default_farm(uid):
+    return one("SELECT * FROM farms WHERE user_id=? ORDER BY id DESC LIMIT 1",(uid,))
+
+# ---------- Security ----------
+def csrf():
+    if "_csrf" not in session: session["_csrf"]=secrets.token_urlsafe(32)
+    return session["_csrf"]
+@app.context_processor
+def csrf_context(): return {"csrf":csrf}
+@app.before_request
+def check_csrf():
+    if session.get("uid"):
+        session.permanent = True
+    if request.method=="POST":
+        token=request.form.get("_csrf") or request.headers.get("X-CSRF-Token")
+        if not token or not session.get("_csrf") or not secrets.compare_digest(token,session["_csrf"]):
+            abort(400, "Security token invalid. Refresh and try again.")
+def current_user():
+    uid=session.get("uid")
+    return one("SELECT * FROM users WHERE id=?",(uid,)) if uid else None
+def login_required(fn):
+    @wraps(fn)
+    def wrap(*a,**kw):
+        if not session.get("uid"): return redirect(url_for("login"))
+        return fn(*a,**kw)
+    return wrap
+def admin_required(fn):
+    @wraps(fn)
+    @login_required
+    def wrap(*a,**kw):
+        u=current_user()
+        if not u or u["role"]!="admin": abort(403)
+        return fn(*a,**kw)
+    return wrap
+def owned_farm(fid):
+    return one("SELECT * FROM farms WHERE id=? AND user_id=?",(fid,session["uid"]))
+def num(v,lo=None,hi=None):
+    try:
+        x=float(v)
+        if lo is not None and x<lo: return None
+        if hi is not None and x>hi: return None
+        return x
+    except (ValueError,TypeError): return None
+
+# ---------- UI shell ----------
+NAV=["Dashboard","My Farms","Satellite Land Mapping","Groundwater Intelligence","Crop Recommendation","Crop Comparison","What-If Simulator","AI Crop Doctor","Crop Health Journal","Weather Insights","Smart Irrigation","Fertilizer Advisor","Seed Selection","Crop Rotation","Intercropping","Pest Risk","Weed Detection","Yield Prediction","Profit Calculator","Market Prices","Government Schemes","Storage Management","Harvest Planner","Farm Calendar","Digital Twin","Climate Risk","Crop Insurance","AI Farming Assistant","Community Hub","Reports","Crop Photo Library","Nearby Services & Bookings","Provider Booking Management","Settings"]
+ENDPOINTS={
+"Dashboard":"dashboard","My Farms":"farms","Satellite Land Mapping":"satellite_mapping","Groundwater Intelligence":"groundwater","Crop Recommendation":"recommend_page","Crop Comparison":"compare","What-If Simulator":"simulator","AI Crop Doctor":"doctor","Crop Health Journal":"journal","Weather Insights":"weather","Smart Irrigation":"irrigation","Fertilizer Advisor":"fertilizer","Seed Selection":"seed","Crop Rotation":"rotation","Intercropping":"intercropping","Pest Risk":"pest","Weed Detection":"weeds","Yield Prediction":"yield_page","Profit Calculator":"profit","Market Prices":"market","Government Schemes":"schemes","Storage Management":"storage","Harvest Planner":"harvest","Farm Calendar":"calendar","Digital Twin":"digital_twin","Climate Risk":"climate","Crop Insurance":"insurance","AI Farming Assistant":"assistant","Community Hub":"community","Reports":"reports","Crop Photo Library":"crop_library","Nearby Services & Bookings":"services","Provider Booking Management":"provider_bookings","Settings":"settings"
+}
+BASE_HTML=r"""
+<!doctype html><html lang="{{lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#245C3A"><link rel="manifest" href="/manifest.json">
+<title>{{title}} · SmartAgro AI</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&family=Nunito:wght@400;500;600;700;800&family=Poppins:wght@400;500;600;700;800&family=Roboto:wght@400;500;700;900&family=Noto+Sans+Kannada:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--forest:#245C3A;--leaf:#6FA66A;--bg:#F5F8F1;--gold:#E6B84A;--ink:#24332A}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--ink);font-family:var(--app-font,Manrope),Inter,'Noto Sans Kannada',sans-serif}
+.sidebar{position:fixed;inset:0 auto 0 0;width:252px;background:#fff;border-right:1px solid #e6ecdf;padding:22px 14px;overflow:auto;z-index:10}
+.brand{font-weight:800;color:var(--forest);font-size:21px;padding:8px 12px}.brand small{display:block;font-size:10px;color:#78907a;font-weight:500}
+.navlink{display:block;padding:9px 12px;margin:2px 0;border-radius:10px;color:#506454;text-decoration:none;font-size:13px}
+.navlink:hover,.navlink.active{background:#eaf2e5;color:var(--forest);font-weight:700}
+.main{margin-left:252px;padding:26px;max-width:1600px}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:25px}
+.cardx{background:#fff;border:1px solid #e7ecdf;border-radius:17px;padding:20px;box-shadow:0 5px 20px #244c2b08;height:100%}
+.metric{font-size:28px;font-weight:800;color:var(--forest)}.muted{color:#738276;font-size:13px}
+.btn-green{background:var(--forest);color:#fff;border:0}.btn-green:hover{background:#17452a;color:#fff}
+.form-control,.form-select{border-radius:10px;padding:10px}.table{--bs-table-bg:transparent}
+@media(max-width:850px){.sidebar{display:none}.main{margin:0;padding:16px 14px 85px}.top{align-items:flex-start}.mobilebar{display:flex!important}}
+.mobilebar{display:none;position:fixed;bottom:0;left:0;right:0;background:white;border-top:1px solid #e5ebdf;z-index:20;justify-content:space-around;padding:9px 2px}
+.mobilebar a{font-size:11px;color:var(--forest);text-decoration:none;text-align:center}
+
+/* SmartAgro AI premium visual system */
+:root{--forest:#174b35;--leaf:#62a66a;--mint:#e9f5ec;--bg:#f4f8f4;--ink:#172b22;--gold:#efbd58;--line:#e3ece4}
+body{background:radial-gradient(circle at 90% 0%,#e8f5e9 0,transparent 28%),var(--bg);font-family:var(--app-font,Manrope),Inter,'Noto Sans Kannada',sans-serif;letter-spacing:-.01em}
+.sidebar{background:rgba(255,255,255,.94);backdrop-filter:blur(16px);border-right:1px solid var(--line);box-shadow:8px 0 32px #163c2410}
+.brand{font-size:22px;letter-spacing:-.8px}.brand:before{content:'✦';display:inline-grid;place-items:center;background:linear-gradient(135deg,#174b35,#6dbb78);color:#fff;width:30px;height:30px;border-radius:10px;margin-right:8px;font-size:15px}
+.navlink{padding:10px 13px;border-radius:12px;transition:background .2s,transform .2s,color .2s}.navlink:hover{transform:translateX(3px);background:#edf7ee}
+.navlink.active{background:linear-gradient(100deg,#e5f3e7,#f4faf4);box-shadow:inset 3px 0 #3c8a55}
+.main{padding:30px;max-width:1680px;animation:pageIn .55s ease both}
+.top{padding:15px 18px;background:#ffffffc9;border:1px solid #e6eee6;border-radius:18px;backdrop-filter:blur(12px);box-shadow:0 8px 30px #173c2308}
+.top h3{letter-spacing:-1px}.cardx{border:1px solid #e4ece3;border-radius:20px;padding:22px;box-shadow:0 10px 35px #193c2609;transition:transform .25s ease,box-shadow .25s ease;background:#fff}
+.cardx:hover{box-shadow:0 16px 40px #193c2614}
+.metric{font-size:32px;letter-spacing:-1.4px;background:linear-gradient(120deg,#174b35,#5b9d65);-webkit-background-clip:text;background-clip:text;color:transparent}
+.btn-green{background:linear-gradient(120deg,#174b35,#347b4d);border-radius:11px;padding:10px 17px;box-shadow:0 7px 16px #174b3524;transition:transform .2s,box-shadow .2s}
+.btn-green:hover{transform:translateY(-2px);box-shadow:0 10px 22px #174b3533}
+.btn,.form-control,.form-select{border-radius:11px}.form-control:focus,.form-select:focus{border-color:#7bb989;box-shadow:0 0 0 .2rem #62a66a22}
+h1,h2,h3,h4,h5{letter-spacing:-.045em}.muted{color:#738477}
+.hero-panel{position:relative;overflow:hidden;border-radius:26px;padding:30px;background:linear-gradient(125deg,#123f2d 0%,#236743 58%,#78ae70 100%);color:#fff;box-shadow:0 18px 45px #174b3528}
+.hero-panel:after{content:'';position:absolute;right:-3%;bottom:-38%;width:46%;height:145%;background:radial-gradient(ellipse at center,#9bd78a55,transparent 67%);transform:rotate(-18deg);pointer-events:none}.dashboard-hero-photo{height:190px;border-radius:22px;background:url('') center/cover;box-shadow:0 18px 42px #061b1240;animation:floatLeaf 7s ease-in-out infinite;border:1px solid #ffffff55}
+.hero-panel .muted{color:#d5e9d8}.hero-panel h1{font-size:clamp(2rem,4vw,3.1rem);font-weight:800;max-width:720px}
+.stat-card{position:relative;overflow:hidden}.stat-card:after{content:'';position:absolute;width:95px;height:95px;right:-35px;top:-35px;border-radius:50%;background:#eaf5eb}
+.feature-tile{display:flex;gap:14px;align-items:flex-start;padding:17px;border:1px solid #e6eee5;border-radius:16px;background:#fff;transition:all .22s}
+.feature-tile:hover{transform:translateY(-4px);box-shadow:0 12px 25px #183d2514}
+.feature-icon{width:42px;height:42px;display:grid;place-items:center;border-radius:13px;background:#eaf5ec;font-size:20px;flex:none}
+.pulse-dot{display:inline-block;width:8px;height:8px;background:#54ae69;border-radius:50%;box-shadow:0 0 0 5px #54ae6920}
+.dashboard-grid .cardx,.stat-card,.photo-feature{animation:cardRise .65s both}.photo-feature:nth-child(2){animation-delay:.08s}.photo-feature:nth-child(3){animation-delay:.16s}.sidebar{scrollbar-width:thin}.navlink:focus-visible,.btn:focus-visible{outline:3px solid #e6b84a;outline-offset:2px}@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
+@keyframes pageIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+@keyframes floatLeaf{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-9px) rotate(3deg)}}
+.hero-leaf{animation:floatLeaf 5s ease-in-out infinite}
+
+/* V3.3 commercial agriculture workspace */
+.dashboard-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:16px}
+.chart-wrap{position:relative;height:255px;width:100%}
+.crop-photo{height:170px;border-radius:18px;background-size:cover;background-position:center;position:relative;overflow:hidden;box-shadow:0 12px 28px #173c2320;transition:transform .35s}
+.crop-photo:hover{transform:translateY(-5px) scale(1.01)}
+.result-crop-card{animation:resultReveal .65s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0)*90ms)}
+@keyframes resultReveal{from{opacity:0;transform:translateY(18px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+.result-crop-card .progress-bar{animation:barGrow 1.1s ease both;transform-origin:left}
+@keyframes barGrow{from{transform:scaleX(.05)}to{transform:scaleX(1)}}
+.crop-photo:after{content:'';position:absolute;inset:0;background:linear-gradient(0deg,#0d281bd9,transparent 75%)}
+.crop-photo span{position:absolute;z-index:1;left:16px;bottom:14px;color:white;font-weight:800;font-size:17px}
+.market-chart{height:310px;position:relative}
+.weather-map{height:300px;border-radius:16px;overflow:hidden;border:1px solid var(--line)}
+.insight-chip{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;background:var(--surface2);font-size:12px;font-weight:700}
+.live-pulse{width:8px;height:8px;border-radius:50%;background:#35a65b;box-shadow:0 0 0 5px #35a65b20;animation:pulseLive 1.8s infinite}
+@keyframes pulseLive{50%{box-shadow:0 0 0 9px #35a65b08}}
+@media(max-width:900px){.dashboard-grid{grid-template-columns:1fr}.crop-photo{height:145px}}
+/* V3.2 visual refresh: theme presets, motion, photo-led feature panels */
+:root{--accent:#2f855a;--surface:#fff;--surface2:#edf6ef;--text:#172b22}
+body{color:var(--text);transition:background .35s,color .25s}
+.cardx,.top,.sidebar,.feature-tile{transition:background .3s,border-color .3s,box-shadow .3s,transform .3s}
+.cardx{animation:cardRise .55s both;}
+.cardx:nth-of-type(2){animation-delay:.06s}.cardx:nth-of-type(3){animation-delay:.12s}
+@keyframes cardRise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+.theme-switch{border:1px solid #d8e7da;border-radius:999px;padding:7px 11px;background:#fff;color:#245c3a;font-size:12px;font-weight:700}
+.photo-banner{min-height:190px;border-radius:22px;overflow:hidden;position:relative;background-size:cover;background-position:center;display:flex;align-items:end;padding:24px;color:white;margin-bottom:16px;box-shadow:0 15px 35px #173c2320}
+.photo-banner:before{content:'';position:absolute;inset:0;background:linear-gradient(90deg,#102d20d9,#102d2040)}
+.photo-banner>*{position:relative}.photo-banner h2{font-weight:800;text-shadow:0 2px 12px #0005}
+.photo-banner p{color:#eef8ee;margin:0;max-width:620px}
+.image-tile{height:135px;border-radius:15px;background-size:cover;background-position:center;position:relative;overflow:hidden}
+.image-tile:after{content:'';position:absolute;inset:0;background:linear-gradient(0deg,#102d2070,transparent 65%)}
+.float-slow{animation:floatLeaf 6s ease-in-out infinite}
+body.theme-night{--bg:#101d18;--ink:#e8f3eb;--text:#e8f3eb;background:radial-gradient(circle at 90% 0%,#244b37 0,transparent 30%),#101d18;color:#e8f3eb}
+body.theme-night .cardx,body.theme-night .top,body.theme-night .sidebar,body.theme-night .feature-tile{background:#192b22;color:#e8f3eb;border-color:#2b4737}
+body.theme-night .navlink{color:#c5d8c9}body.theme-night .navlink.active,body.theme-night .navlink:hover{background:#294735;color:#fff}
+body.theme-night .muted{color:#afc4b4}body.theme-night .form-control,body.theme-night .form-select{background:#20372a;color:#f4fff6;border-color:#3c5b47}
+body.theme-night .table{color:#e8f3eb}body.theme-night .mobilebar{background:#192b22;border-color:#2b4737}
+body.theme-sunrise{--bg:#fff7ed;--ink:#402d1d;--text:#402d1d;background:radial-gradient(circle at 90% 0%,#ffe0bd 0,transparent 32%),#fff7ed}
+body.theme-sunrise .cardx,body.theme-sunrise .top,body.theme-sunrise .sidebar,body.theme-sunrise .feature-tile{background:#fffdf9;border-color:#f3dfc9}
+@media(max-width:850px){.photo-banner{min-height:165px;padding:18px}}
+@media(prefers-reduced-motion:reduce){.cardx{animation:none}}
+
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+@media(max-width:850px){.main{padding:14px 12px 88px}.top{padding:12px;border-radius:14px}.cardx{padding:17px}.hero-panel{padding:22px}}
+
+/* V3.4 premium experience: larger typography, animated navigation, photographic module covers */
+:root{--font-ui:Manrope,Inter,'Noto Sans Kannada',sans-serif}
+body{font-family:var(--font-ui);font-size:15px;line-height:1.62}
+.sidebar{width:272px;padding:20px 14px;transform:translateZ(0);animation:sidebarEnter .65s cubic-bezier(.2,.8,.2,1) both}
+.sidebar .navlink{animation:navIn .45s both;animation-delay:calc(var(--nav-i,0) * 12ms)}
+@keyframes navIn{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:translateX(0)}}
+.sidebar-toggle{border:1px solid var(--line);background:#fff;border-radius:10px;padding:7px 10px;color:var(--forest)}
+body.sidebar-collapsed .sidebar{width:82px}body.sidebar-collapsed .sidebar .navlink{font-size:0;text-align:center;padding:12px 5px}body.sidebar-collapsed .sidebar .brand{font-size:0}body.sidebar-collapsed .sidebar .brand:before{margin:0}body.sidebar-collapsed .main{margin-left:82px}
+.font-switch{border:1px solid #d8e7da;border-radius:10px;padding:7px 8px;background:#fff;color:#245c3a;font-size:12px}
+.photo-feature{min-height:155px;border-radius:18px;background-size:cover;background-position:center;position:relative;overflow:hidden;color:white;padding:18px;display:flex;align-items:end;box-shadow:0 12px 30px #173c2320;transition:transform .3s}
+.photo-feature:hover{transform:translateY(-5px)}.photo-feature:before{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#102b20df,transparent 85%)}.photo-feature>*{position:relative}
+
+.main{margin-left:272px;padding:28px 32px;max-width:1800px}
+.brand{font-size:24px;padding:10px 12px 18px}
+.navlink{font-size:14px;font-weight:600;padding:11px 13px;margin:4px 0;position:relative;overflow:hidden;transition:transform .25s,background .25s,color .25s,box-shadow .25s}
+.navlink:before{content:'';position:absolute;inset:0 auto 0 0;width:3px;background:#4b9b62;transform:scaleY(0);transition:transform .25s}
+.navlink:hover{transform:translateX(5px);box-shadow:0 7px 18px #1b503014}
+.navlink.active:before{transform:scaleY(1)}
+.top h3{font-size:clamp(1.55rem,2.4vw,2.15rem);font-weight:800}
+.cardx{padding:24px;border-radius:22px}
+.cardx h5{font-size:1.22rem;font-weight:800}
+label{font-size:14px;font-weight:700;margin-bottom:6px}
+.form-control,.form-select{font-size:15px;min-height:46px}
+.photo-banner{min-height:225px;border-radius:25px;padding:30px;margin-bottom:20px;animation:photoReveal .75s ease both}
+.photo-banner h2{font-size:clamp(1.9rem,3.5vw,2.7rem);font-weight:800}
+.module-cover{min-height:175px;margin:0 0 18px;border-radius:24px;display:flex;align-items:end;padding:24px;color:white;background-size:cover;background-position:center;position:relative;overflow:hidden;box-shadow:0 16px 36px #173c2322;animation:photoReveal .7s ease both}
+.module-cover:before{content:'';position:absolute;inset:0;background:linear-gradient(90deg,#0c2b20dc,#0c2b2050 70%,#0c2b2010)}
+.module-cover>*{position:relative;z-index:1}.module-cover h2{font-size:clamp(1.7rem,3vw,2.35rem);font-weight:800;margin:0}.module-cover p{margin:6px 0 0;color:#eaf5ec}
+.cardx:hover{transform:translateY(-3px)}
+.feature-tile{min-height:92px}
+@keyframes sidebarEnter{from{opacity:0;transform:translateX(-18px)}to{opacity:1;transform:translateX(0)}}
+@keyframes photoReveal{from{opacity:0;transform:translateY(14px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media(max-width:850px){.sidebar{display:none}.main{margin:0;padding:14px 12px 88px}.photo-banner,.module-cover{min-height:165px;padding:18px}.cardx{padding:17px}}
+
+body.sidebar-collapsed .main{margin-left:82px}@media(max-width:850px){body.sidebar-collapsed .main{margin-left:0}}
+
+/* V3.7 PREMIUM BOTANICAL THEME */
+:root{--forest:#073c28;--leaf:#77bd52;--gold:#e6b84a;--bg:#f5f2e7;--ink:#18291f;--line:#e4dfcb;--surface:#fffdf5;--surface2:#edf4e6}
+body{background:radial-gradient(ellipse at 85% 0%,#e6efda 0,transparent 36%),#f5f2e7;color:#18291f}
+.sidebar{width:272px;background:linear-gradient(180deg,rgba(3,43,28,.97),rgba(5,65,39,.97)),url('/static/smartagro-hero.png') center/cover;border-right:1px solid #d9b85c55;box-shadow:12px 0 36px #082b1c28;color:#f5f4df}
+.sidebar:before{content:'';position:fixed;inset:0 auto 0 0;width:272px;pointer-events:none;background:linear-gradient(0deg,#032719d9,#073c2877 48%,#052d1fdd);z-index:-1}
+.brand{color:#fff7d7;font-family:Georgia,serif;font-size:23px;letter-spacing:-.6px;text-shadow:0 2px 12px #0008;padding:12px 10px 20px;border-bottom:1px solid #d7b75a55;margin-bottom:12px}
+.brand:before{content:'❧';background:linear-gradient(135deg,#c6ed79,#429a50);color:#073c28;box-shadow:0 5px 18px #a5db5c55;border:1px solid #e6d58b}
+.brand small{color:#d8e9b4;font-family:Manrope,sans-serif;letter-spacing:.04em}
+.navlink{color:#f1f4df!important;font-family:Manrope,sans-serif;font-weight:700!important;font-size:13px!important;padding:10px 12px!important;border:1px solid transparent;border-radius:12px;margin:3px 0!important;text-shadow:0 1px 4px #00190e}
+.navlink:hover{background:#ffffff18!important;border-color:#d4bd6a66;transform:translateX(4px);box-shadow:0 6px 18px #001c123d}
+.navlink.active{background:linear-gradient(100deg,#b5e45b,#4d9d3e)!important;color:#102e1d!important;border:1px solid #e4e89b;box-shadow:0 0 0 2px #8bc34a44,0 8px 22px #001c124d;text-shadow:none}
+.navlink.active:before{display:none}
+.sidebar hr{border-color:#d6c26b66}
+.sidebar .navlink:last-child{color:#ffe4c2!important}
+.main{margin-left:272px;max-width:1900px;padding:25px 30px}
+.top{background:#fffdf2e8;border:1px solid #e7dfc5;box-shadow:0 9px 30px #493d1910;backdrop-filter:blur(14px)}
+.top h3,h1,h2,h3,h4,h5{font-family:Georgia,'Times New Roman',serif;letter-spacing:-.035em}
+.top h3{font-family:Manrope,sans-serif;font-weight:850}
+.cardx{background:linear-gradient(145deg,#fffef8,#f8f5e9);border:1px solid #e5dfc9;box-shadow:0 8px 24px #4a3c1710, inset 0 1px #fff;border-radius:20px}
+.cardx h5{font-family:Manrope,sans-serif;font-weight:850;color:#17452f}
+.metric{background:linear-gradient(120deg,#124b31,#78a83c);-webkit-background-clip:text;background-clip:text}
+.feature-tile{background:linear-gradient(135deg,#fffef7,#f0f4e7);border-color:#e6e0cb}
+.feature-icon{background:linear-gradient(135deg,#e7f3d8,#f6e8bb);box-shadow:inset 0 0 0 1px #fff}
+.hero-panel{background:linear-gradient(90deg,#062c1ee8,#124a2c88),url('/static/smartagro-hero.png') center 52%/cover;min-height:260px;display:flex;align-items:center;box-shadow:0 18px 45px #173c2333;animation:heroDrift 24s ease-in-out infinite alternate}
+.hero-panel:after{background:radial-gradient(ellipse at center,#d2ef7a35,transparent 68%)}
+.dashboard-hero-photo{background:url('/static/smartagro-hero.png') center/cover;animation:heroDrift 24s ease-in-out infinite alternate}
+@keyframes heroDrift{from{background-position:48% 50%}to{background-position:58% 54%}}
+.module-cover{border:1px solid #d6c783;box-shadow:0 15px 36px #173c2325}
+.photo-feature{border:1px solid #d8c98b}
+.btn-green{background:linear-gradient(120deg,#0b5736,#69a83f);color:#fff}
+.theme-switch,.font-switch{background:#fffdf2;border-color:#e0d5ae;color:#17452f}
+.table{--bs-table-color:#23392a}
+.result-crop-card{display:grid;grid-template-columns:155px minmax(0,1fr);gap:16px;padding:14px;border:1px solid #e4dfca;border-radius:17px;background:linear-gradient(130deg,#fffef8,#f0f5e8);margin:12px 0;box-shadow:0 6px 20px #183d2510}
+.result-crop-card img{width:100%;height:142px;object-fit:cover;border-radius:13px}
+.result-crop-card h5{margin:2px 0 6px;font-family:Manrope,sans-serif;font-weight:850}
+.crop-proof{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}.crop-proof span{font-size:11px;font-weight:800;padding:5px 9px;border-radius:99px;background:#e8f1dd;color:#245332}
+.gw-stat{padding:13px;border-radius:14px;background:linear-gradient(135deg,#e7f1dc,#edf5fb);border:1px solid #dce8d7;height:100%}
+.gw-stat b{font-size:21px;color:#15543a;display:block}
+.gw-chart{height:290px;position:relative}
+@media(max-width:850px){.sidebar{display:none}.main{margin:0;padding:14px 12px 88px}.result-crop-card{grid-template-columns:105px minmax(0,1fr)}.result-crop-card img{height:125px}}
+
+</style></head><body>
+<aside class="sidebar"><div class="brand">🌱 SmartAgro AI<small>Smart Farming. Better Decisions.</small></div>
+{% set nav_icons = {'Dashboard':'⌂','My Farms':'♧','Satellite Land Mapping':'▧','Groundwater Intelligence':'≋','Crop Recommendation':'❀','Crop Comparison':'⚖','What-If Simulator':'◈','AI Crop Doctor':'✚','Crop Health Journal':'▤','Weather Insights':'☼','Smart Irrigation':'♧','Fertilizer Advisor':'✿','Seed Selection':'❋','Crop Rotation':'⟳','Intercropping':'♣','Pest Risk':'⚑','Weed Detection':'⌁','Yield Prediction':'↗','Profit Calculator':'₹','Market Prices':'▥','Government Schemes':'☆','Storage Management':'▣','Harvest Planner':'⚒','Farm Calendar':'▦','Digital Twin':'◇','Climate Risk':'☁','Crop Insurance':'⬡','AI Farming Assistant':'✧','Community Hub':'♧','Reports':'▤','Nearby Services & Bookings':'⌖','Provider Booking Management':'▣','Settings':'⚙'} %}{% for n in nav %}<a class="navlink {% if title==n %}active{% endif %}" style="--nav-i:{{loop.index0}}" href="{{url_for(endpoints[n])}}"><span style="display:inline-block;width:24px;font-size:17px;color:#d7e99b">{{nav_icons.get(n,'✦')}}</span>{{tr(n)}}</a>{% endfor %}
+<hr><a class="navlink" href="{{url_for('logout')}}">↪ {{tr('Logout')}}</a>
+</aside><main class="main"><div class="top"><div class="d-flex align-items-center gap-2"><button class="sidebar-toggle" id="sidebarToggle" type="button" title="Collapse navigation">☰</button><div><div class="muted">SMART FARMING INTELLIGENCE</div><h3 class="fw-bold mb-0">{{tr(title)}}</h3></div></div><div class="d-flex gap-2 align-items-center"><a class="btn btn-sm btn-outline-success" href="/language/en">EN</a><a class="btn btn-sm btn-outline-success" href="/language/kn">ಕನ್ನಡ</a><button class="theme-switch" id="themeToggle" type="button" aria-label="Change colour theme">◐ Theme</button><select class="font-switch" id="fontChoice" aria-label="Font style"><option value="Manrope">Manrope</option><option value="Inter">Inter</option><option value="Nunito">Nunito</option><option value="Poppins">Poppins</option><option value="Roboto">Roboto</option></select>{% if user %}<a class="badge text-bg-light text-decoration-none p-2" href="{{url_for('profile')}}">👤 {{user['name']}}</a>{% else %}<span class="badge text-bg-light">Guest</span>{% endif %}</div></div>
+{% with msgs=get_flashed_messages(with_categories=true) %}{% for cat,msg in msgs %}<div class="alert alert-{{cat}} alert-dismissible">{{msg}}<button class="btn-close" data-bs-dismiss="alert"></button></div>{% endfor %}{% endwith %}
+{% if title != 'Dashboard' and title not in ['Login','Register'] %}<section class="module-cover" style="{% if title in ['Crop Recommendation','Crop Comparison','What-If Simulator'] %}background-image:none;{% else %}background-image:url('/static/smartagro-hero.png');{% endif %}"><div><div class="small text-uppercase fw-bold" style="letter-spacing:.13em;color:#d7f2dc">SMARTAGRO FIELD INTELLIGENCE</div><h2>{{tr(title)}}</h2><p>Practical insights for healthier crops and stronger farm decisions.</p></div></section>{% endif %}{{body|safe}}</main>{% if user %}<nav class="mobilebar">{% for n in ["Dashboard","My Farms","Crop Recommendation","AI Farming Assistant"] %}<a href="{{url_for(endpoints[n])}}">✦<br>{{tr(n)}}</a>{% endfor %}</nav>{% endif %}
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script><script>
+(()=>{const themes=['theme-night','theme-sunrise',''];let ix=0;try{const saved=localStorage.getItem('smartagro-theme')||'';document.body.classList.toggle('theme-night',saved==='theme-night');document.body.classList.toggle('theme-sunrise',saved==='theme-sunrise');ix=Math.max(0,themes.indexOf(saved));}catch(e){}const b=document.getElementById('themeToggle');if(b)b.addEventListener('click',()=>{ix=(ix+1)%themes.length;document.body.classList.remove('theme-night','theme-sunrise');if(themes[ix])document.body.classList.add(themes[ix]);try{localStorage.setItem('smartagro-theme',themes[ix]);}catch(e){};});})();
+const st=document.getElementById('sidebarToggle');if(st)st.onclick=()=>{document.body.classList.toggle('sidebar-collapsed');try{localStorage.setItem('smartagro-sidebar',document.body.classList.contains('sidebar-collapsed')?'1':'0')}catch(e){}};try{if(localStorage.getItem('smartagro-sidebar')==='1')document.body.classList.add('sidebar-collapsed');const fs=document.getElementById('fontChoice');const ff=localStorage.getItem('smartagro-font')||'Manrope';if(fs){fs.value=ff;document.documentElement.style.setProperty('--app-font', '"'+ff+'"');document.body.style.fontFamily='"'+ff+'",sans-serif';fs.onchange=()=>{document.documentElement.style.setProperty('--app-font', '"'+fs.value+'"');document.body.style.fontFamily='"'+fs.value+'",sans-serif';localStorage.setItem('smartagro-font',fs.value)}}}catch(e){};if('serviceWorker'in navigator){navigator.serviceWorker.register('/service-worker.js').catch(()=>{});}</script><script>
+// One shared resolver powers crop photos across every SmartAgro module.
+(()=>{
+ const seen=new WeakSet();
+ async function loadCropImage(img){
+   if(seen.has(img))return; seen.add(img);
+   const crop=(img.dataset.cropImage||'').trim(); if(!crop)return;
+   img.alt=crop+' crop photograph'; img.loading='lazy';
+   const slug=crop.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+   try{
+     const r=await fetch('/api/crop-image/'+encodeURIComponent(slug),{headers:{'Accept':'application/json'}});
+     if(!r.ok)throw new Error('lookup unavailable');
+     const d=await r.json();
+     if(d.status==='found'&&d.image_url){img.src=d.image_url;img.dataset.photoStatus='found';}
+     else {img.src='/static/icon.svg';img.dataset.photoStatus=d.status||'not_found';img.title='A verified photograph for '+crop+' is not currently available.';}
+   }catch(e){img.src='/static/icon.svg';img.dataset.photoStatus='temporarily_unavailable';img.title='Crop photo lookup is temporarily unavailable.';}
+ }
+ function scan(root=document){root.querySelectorAll('img[data-crop-image]').forEach(loadCropImage);}
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>scan());else scan();
+ new MutationObserver(ms=>ms.forEach(m=>m.addedNodes.forEach(n=>{if(n.nodeType===1){if(n.matches?.('img[data-crop-image]'))loadCropImage(n);scan(n);}}))).observe(document.body,{childList:true,subtree:true});
+ // Crop-name entry previews in seed, rotation, fertilizer and other crop-specific forms.
+ document.querySelectorAll('input[name="crop"],input[name="previous_crop"],input[name="next_crop"],input[name="companion"]').forEach(input=>{
+   const preview=document.createElement('img');preview.alt='Crop photograph preview';preview.loading='lazy';preview.style.cssText='display:none;width:100%;max-width:180px;height:110px;object-fit:cover;border-radius:12px;margin:6px 0 12px;background:#edf3ee';
+   input.insertAdjacentElement('afterend',preview);
+   let last='';input.addEventListener('change',()=>{const name=input.value.trim();if(name&&name!==last){last=name;preview.dataset.cropImage=name;preview.style.display='block';preview.src='/static/icon.svg';loadCropImage(preview);}});
+ });
+})();
+</script></body></html>
+"""
+def page(title,body):
+    user = current_user()
+    nav = list(NAV)
+    endpoints = dict(ENDPOINTS)
+    if user and user["role"] == "admin":
+        nav.insert(0, "Admin Dashboard")
+        endpoints["Admin Dashboard"] = "admin_dashboard"
+    return render_template_string(BASE_HTML,title=title,body=render_template_string(body,**{}),nav=nav,endpoints=endpoints,user=user)
+
+# ---------- Public and authentication ----------
+# ---------- Curated local crop photo library ----------
+CROP_IMAGE_DIR = BASE / "static" / "crop-images"
+CROP_IMAGE_EXTENSIONS = (".webp", ".jpg", ".jpeg", ".png")
+_CROP_BY_SLUG = {item["slug"]: item for item in CROP_CATALOG}
+
+
+def crop_image_file(slug):
+    """Return an exact-slug local photo only; never substitute another crop."""
+    item = _CROP_BY_SLUG.get(slug)
+    if not item:
+        return None
+    for ext in CROP_IMAGE_EXTENSIONS:
+        candidate = CROP_IMAGE_DIR / (slug + ext)
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate
+    return None
+
+
+@app.route("/api/crop-image/<slug>")
+def crop_image_api(slug):
+    # Slugs are matched against the fixed catalogue; arbitrary paths are rejected.
+    item = _CROP_BY_SLUG.get(slug)
+    if not item:
+        return jsonify({"status": "unknown_crop", "slug": slug}), 404
+    photo = crop_image_file(slug)
+    if not photo:
+        return jsonify({"status": "not_found", "slug": slug,
+                        "crop": item["name"], "image_url": None}), 200
+    return jsonify({"status": "found", "slug": slug, "crop": item["name"],
+                    "image_url": url_for("static", filename="crop-images/" + photo.name)})
+
+
+@app.route("/crop-library")
+@login_required
+def crop_library():
+    entries = []
+    for item in CROP_CATALOG:
+        photo = crop_image_file(item["slug"])
+        entries.append({"name": item["name"], "slug": item["slug"],
+                        "image_url": url_for("static", filename="crop-images/" + photo.name) if photo else None,
+                        "status": "verified_asset_present" if photo else "photo_needed"})
+    ready = sum(x["image_url"] is not None for x in entries)
+    body = '''<div class="cardx mb-3"><div class="d-flex justify-content-between align-items-center flex-wrap gap-2"><div><h5 class="mb-1">Crop photo library</h5><p class="muted mb-0">Exact crop photographs only. No field landscapes, Wikimedia, Unsplash or random substitutions.</p></div><span class="badge text-bg-success">{{ready}} / {{total}} local photos</span></div><div class="progress mt-3" style="height:9px"><div class="progress-bar bg-success" style="width:{{(ready / total * 100) if total else 0}}%"></div></div></div><div class="row g-3">{% for crop in entries %}<div class="col-6 col-md-4 col-xl-3"><div class="cardx h-100 p-2">{% if crop.image_url %}<img src="{{crop.image_url}}" alt="{{crop.name}} crop photograph" loading="lazy" style="width:100%;height:130px;object-fit:contain;background:#f5f7f2;border-radius:10px">{% else %}<div class="d-flex align-items-center justify-content-center" style="height:130px;background:#f1f3ef;border-radius:10px;color:#758176">Photo pending</div>{% endif %}<div class="pt-2 fw-bold">{{crop.name}}</div><small class="muted">{{'Local photo installed' if crop.image_url else 'Verified crop photo needed'}}</small></div></div>{% endfor %}</div>'''
+    return render_template_string(BASE_HTML, title="Crop Photo Library",
+        body=render_template_string(body, entries=entries, ready=ready, total=len(entries)),
+        nav=NAV, endpoints=ENDPOINTS, user=current_user())
+
+
+@app.route("/")
+def home():
+    if session.get("uid"): return redirect(url_for("dashboard"))
+    body="""<div class="row align-items-center g-4"><div class="col-lg-7"><div class="badge rounded-pill text-bg-success mb-3">AGRICULTURE INTELLIGENCE PLATFORM</div><h1 class="display-4 fw-bold">Smart Farming.<br><span style="color:#6FA66A">Better Decisions.</span></h1><p class="lead muted">Soil-aware crop recommendations, farm planning, weather insights and AI-powered agricultural assistance.</p><a class="btn btn-green btn-lg" href="/register">Create farmer account</a> <a class="btn btn-outline-success btn-lg" href="/login">Login</a></div><div class="col-lg-5"><div class="cardx"><div class="crop-photo mb-3" style="height:210px;background-image:url('')"><span>Intelligent farming</span></div><h4>SmartAgro AI</h4><p class="muted">A practical digital workspace for modern farming.</p><ul><li>Crop recommendations</li><li>Farm and soil records</li><li>Planning and financial tools</li><li>Kannada and English interface</li></ul></div></div></div>"""
+    return render_template_string(BASE_HTML,title="Welcome",body=render_template_string(body),nav=[],endpoints={},user=None)
+@app.route("/register",methods=["GET","POST"])
+def register():
+    if session.get("uid"): return redirect(url_for("dashboard"))
+    if request.method=="POST":
+        name=request.form.get("name","").strip(); email=request.form.get("email","").strip().lower()
+        password=request.form.get("password",""); confirm=request.form.get("confirm","")
+        if len(name)<2 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email): flash("Enter a valid name and email.","danger")
+        elif len(password)<8: flash("Password must contain at least 8 characters.","danger")
+        elif password!=confirm: flash("Passwords do not match.","danger")
+        elif one("SELECT id FROM users WHERE email=?",(email,)): flash("Email already registered.","warning")
+        else:
+            q("INSERT INTO users(name,email,mobile,password_hash,state,district,language,role,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+              (name,email,request.form.get("mobile",""),generate_password_hash(password),request.form.get("state",""),request.form.get("district",""),request.form.get("language","en"),"farmer",stamp()))
+            session["uid"]=one("SELECT id FROM users WHERE email=?",(email,))["id"]; session["lang"]=request.form.get("language","en")
+            session.permanent=True; return redirect(url_for("dashboard"))
+    body="""<div class="row justify-content-center"><div class="col-lg-6"><div class="cardx"><h4>Create farmer account</h4><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><div class="mb-3"><label>Full name</label><input class="form-control" name="name" required></div><div class="mb-3"><label>Email</label><input class="form-control" type="email" name="email" required></div><div class="mb-3"><label>Mobile</label><input class="form-control" name="mobile"></div><div class="row"><div class="col"><label>State</label><input class="form-control" name="state" value="Karnataka"></div><div class="col"><label>District</label><input class="form-control" name="district"></div></div><div class="row mt-3"><div class="col"><label>Password</label><input class="form-control" type="password" name="password" minlength="8" required></div><div class="col"><label>Confirm</label><input class="form-control" type="password" name="confirm" required></div></div><div class="mt-3"><label>Language</label><select class="form-select" name="language"><option value="en">English</option><option value="kn">ಕನ್ನಡ</option></select></div><button class="btn btn-green w-100 mt-4">Register</button></form></div></div></div>"""
+    return render_template_string(BASE_HTML,title="Register",body=render_template_string(body,csrf=csrf),nav=[],endpoints={},user=None)
+@app.route("/login",methods=["GET","POST"])
+def login():
+    if session.get("uid"): return redirect(url_for("dashboard"))
+    if request.method=="POST":
+        u=one("SELECT * FROM users WHERE email=?",(request.form.get("email","").strip().lower(),))
+        if u and check_password_hash(u["password_hash"],request.form.get("password","")):
+            session.clear(); session["uid"]=u["id"]; session["lang"]=u["language"] or "en"; session.permanent=True
+            return redirect(url_for("dashboard"))
+        flash("Invalid email or password.","danger")
+    body="""<div class="row justify-content-center"><div class="col-md-5"><div class="cardx"><h4>Farmer login</h4><form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><label>Email</label><input class="form-control mb-3" name="email" type="email" required><label>Password</label><input class="form-control mb-3" name="password" type="password" required><button class="btn btn-green w-100">Login</button></form><p class="mt-3 muted">New farmer? <a href="/register">Register here</a></p></div></div></div>"""
+    return render_template_string(BASE_HTML,title="Login",body=render_template_string(body,csrf=csrf),nav=[],endpoints={},user=None)
+@app.route("/logout")
+def logout(): session.clear(); return redirect(url_for("home"))
+
+
+# ---------- Persistent farmer file storage ----------
+ALLOWED_DOCUMENTS = {"pdf", "csv", "xlsx", "xls", "jpg", "jpeg", "png", "webp", "txt"}
+
+@app.route("/my-files", methods=["GET", "POST"])
+@login_required
+def my_files():
+    """Private document storage backed by DATA_DIR/uploads and SQLite metadata."""
+    if request.method == "POST":
+        uploaded = request.files.get("file")
+        if not uploaded or not uploaded.filename:
+            flash("Choose a file to upload.", "warning")
+            return redirect(url_for("my_files"))
+        original = uploaded.filename.strip()
+        safe = secure_filename(original)
+        ext = safe.rsplit(".", 1)[-1].lower() if "." in safe else ""
+        if not safe or ext not in ALLOWED_DOCUMENTS:
+            flash("Unsupported file type. Upload PDF, CSV, Excel, image or TXT files.", "danger")
+            return redirect(url_for("my_files"))
+        stored = secrets.token_hex(16) + "." + ext
+        user_dir = UPLOADS / str(session["uid"])
+        user_dir.mkdir(parents=True, exist_ok=True)
+        target = user_dir / stored
+        uploaded.save(target)
+        size = target.stat().st_size
+        if size <= 0 or size > 8 * 1024 * 1024:
+            target.unlink(missing_ok=True)
+            flash("File must be between 1 byte and 8 MB.", "danger")
+            return redirect(url_for("my_files"))
+        relative = str(target.relative_to(DATA_DIR))
+        q("INSERT INTO uploaded_files(user_id,original_name,stored_name,relative_path,mime_type,size_bytes,created_at) VALUES(?,?,?,?,?,?,?)",
+          (session["uid"], original[:255], stored, relative, uploaded.mimetype or "application/octet-stream", size, stamp()))
+        flash("File uploaded and saved securely.", "success")
+        return redirect(url_for("my_files"))
+    files = allrows("SELECT id,original_name,mime_type,size_bytes,created_at FROM uploaded_files WHERE user_id=? ORDER BY id DESC", (session["uid"],))
+    body = """<div class='cardx mb-3'><h4>My stored files</h4><p class='muted'>Upload soil reports, farm documents and datasets. Files are private to your account.</p><form method='post' enctype='multipart/form-data'><input type='hidden' name='_csrf' value='{{csrf()}}'><input class='form-control mb-3' type='file' name='file' accept='.pdf,.csv,.xlsx,.xls,.jpg,.jpeg,.png,.webp,.txt' required><button class='btn btn-green'>Upload file</button></form></div><div class='cardx'><h5>Saved documents</h5>{% if files %}<div class='table-responsive'><table class='table'><thead><tr><th>File</th><th>Size</th><th>Uploaded</th><th></th></tr></thead><tbody>{% for f in files %}<tr><td>{{f['original_name']}}</td><td>{{(f['size_bytes']/1024)|round(1)}} KB</td><td>{{f['created_at']}}</td><td><a class='btn btn-sm btn-outline-success' href='{{url_for("download_user_file",file_id=f["id"])}}'>Download</a></td></tr>{% endfor %}</tbody></table></div>{% else %}<p class='muted'>No files uploaded yet.</p>{% endif %}</div>"""
+    return render_template_string(BASE_HTML, title="My Files", body=render_template_string(body, csrf=csrf, files=files), nav=[], endpoints={}, user=current_user())
+
+@app.route("/my-files/<int:file_id>")
+@login_required
+def download_user_file(file_id):
+    record = one("SELECT * FROM uploaded_files WHERE id=? AND user_id=?", (file_id, session["uid"]))
+    if not record:
+        abort(404)
+    path = (DATA_DIR / record["relative_path"]).resolve()
+    if DATA_DIR not in path.parents or not path.is_file():
+        abort(404)
+    return send_file(path, as_attachment=True, download_name=record["original_name"], mimetype=record["mime_type"] or "application/octet-stream")
+
+
+
+# ---------- Administrator dashboard ----------
+@app.route("/admin")
+@admin_required
+def admin_dashboard():
+    stats = {
+        "users": one("SELECT COUNT(*) n FROM users")["n"],
+        "farmers": one("SELECT COUNT(*) n FROM users WHERE role='farmer'")["n"],
+        "admins": one("SELECT COUNT(*) n FROM users WHERE role='admin'")["n"],
+        "farms": one("SELECT COUNT(*) n FROM farms")["n"],
+        "files": one("SELECT COUNT(*) n FROM uploaded_files")["n"],
+        "recommendations": one("SELECT COUNT(*) n FROM recommendations")["n"],
+        "district_records": one("SELECT COUNT(*) n FROM district_crop_history")["n"] if one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='district_crop_history'") else 0,
+    }
+    farmers = allrows("""SELECT u.id,u.name,u.email,u.mobile,u.state,u.district,u.role,u.created_at,
+        (SELECT COUNT(*) FROM farms f WHERE f.user_id=u.id) farm_count,
+        (SELECT COUNT(*) FROM uploaded_files f WHERE f.user_id=u.id) file_count
+        FROM users u ORDER BY u.created_at DESC LIMIT 100""")
+    files = allrows("""SELECT f.id,f.original_name,f.mime_type,f.size_bytes,f.created_at,u.name owner,u.email
+        FROM uploaded_files f JOIN users u ON u.id=f.user_id ORDER BY f.created_at DESC LIMIT 50""")
+    activity = allrows("""SELECT a.event,a.path,a.created_at,u.name,u.email
+        FROM activity_log a LEFT JOIN users u ON u.id=a.user_id
+        ORDER BY a.id DESC LIMIT 60""")
+    body = r"""
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-4">
+      <div><h2 class="mb-1">Admin Dashboard</h2><p class="muted mb-0">Farmer accounts, registered farms, uploaded data and application activity.</p></div>
+      <span class="badge text-bg-success">Administrator access</span>
+    </div>
+    <div class="row g-3 mb-4">
+    {% for label,key in [('Accounts','users'),('Farmers','farmers'),('Administrators','admins'),('Registered farms','farms'),('Uploaded files','files'),('Recommendations','recommendations'),('District history rows','district_records')] %}
+      <div class="col-6 col-lg-3"><div class="cardx"><div class="muted">{{label}}</div><div class="metric">{{stats[key]}}</div></div></div>
+    {% endfor %}</div>
+    <div class="cardx mb-4"><h5>Farmer accounts</h5><p class="muted">Latest 100 accounts. Public registration always creates farmer accounts.</p>
+    <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Name</th><th>Email</th><th>Location</th><th>Role</th><th>Farms</th><th>Files</th><th>Joined</th><th>Action</th></tr></thead><tbody>
+    {% for u in farmers %}<tr><td>{{u.name}}</td><td>{{u.email}}</td><td>{{u.district or '—'}}, {{u.state or '—'}}</td><td>{{u.role}}</td><td>{{u.farm_count}}</td><td>{{u.file_count}}</td><td>{{u.created_at or '—'}}</td><td>{% if u.id != current_id %}<form method="post" action="{{url_for('admin_set_role',user_id=u.id)}}" class="d-flex gap-1"><input type="hidden" name="_csrf" value="{{csrf()}}"><select class="form-select form-select-sm" name="role"><option value="farmer" {% if u.role=='farmer' %}selected{% endif %}>Farmer</option><option value="admin" {% if u.role=='admin' %}selected{% endif %}>Admin</option></select><button class="btn btn-sm btn-outline-success">Save</button></form>{% else %}<small class="muted">You</small>{% endif %}</td></tr>{% endfor %}
+    </tbody></table></div></div>
+    <div class="cardx mb-4"><h5>Recent uploaded datasets and documents</h5><div class="table-responsive"><table class="table table-sm"><thead><tr><th>File</th><th>Owner</th><th>Type</th><th>Size</th><th>Uploaded</th></tr></thead><tbody>{% for f in files %}<tr><td>{{f.original_name}}</td><td>{{f.owner}} · {{f.email}}</td><td>{{f.mime_type or '—'}}</td><td>{{(f.size_bytes/1024)|round(1)}} KB</td><td>{{f.created_at}}</td></tr>{% else %}<tr><td colspan="5">No uploads yet.</td></tr>{% endfor %}</tbody></table></div></div>
+    <div class="cardx"><h5>Recent SmartAgro activity</h5><div class="table-responsive"><table class="table table-sm"><thead><tr><th>User</th><th>Action</th><th>Page</th><th>Time</th></tr></thead><tbody>{% for a in activity %}<tr><td>{{a.name or 'Deleted user'}} · {{a.email or ''}}</td><td>{{a.event}}</td><td>{{a.path}}</td><td>{{a.created_at}}</td></tr>{% else %}<tr><td colspan="4">No activity recorded yet.</td></tr>{% endfor %}</tbody></table></div></div>
+    """
+    return render_template_string(BASE_HTML, title="Admin Dashboard",
+        body=render_template_string(body, stats=stats, farmers=farmers, files=files,
+                                    activity=activity, current_id=session["uid"], csrf=csrf),
+        nav=NAV + ["Admin Dashboard"], endpoints={**ENDPOINTS,"Admin Dashboard":"admin_dashboard"},
+        user=current_user())
+
+@app.route("/admin/users/<int:user_id>/role", methods=["POST"])
+@admin_required
+def admin_set_role(user_id):
+    role = request.form.get("role", "")
+    if role not in {"farmer", "admin"}:
+        abort(400)
+    if user_id == session["uid"]:
+        flash("You cannot change your own administrator role here.", "warning")
+    elif not one("SELECT id FROM users WHERE id=?", (user_id,)):
+        abort(404)
+    else:
+        q("UPDATE users SET role=? WHERE id=?", (role, user_id))
+        flash("Account role updated.", "success")
+    return redirect(url_for("admin_dashboard"))
+
+# ---------- Dashboard and farms ----------
+
+
+@app.route("/profile", methods=["GET", "POST"], endpoint="profile")
+
+@login_required
+
+def profile():
+
+    """Allow a signed-in farmer to view and update their own profile."""
+
+    u = current_user()
+
+    if not u:
+
+        session.clear()
+
+        return redirect(url_for("login"))
+
+    if request.method == "POST":
+
+        name = request.form.get("name", "").strip()
+
+        mobile = request.form.get("mobile", "").strip()
+
+        state = request.form.get("state", "").strip()
+
+        district = request.form.get("district", "").strip()
+
+        language = request.form.get("language", "en").strip()
+
+        if len(name) < 2:
+
+            flash("Please enter a valid name.", "danger")
+
+        elif language not in ("en", "kn"):
+
+            flash("Please select a supported language.", "danger")
+
+        else:
+
+            q("UPDATE users SET name=?, mobile=?, state=?, district=?, language=? WHERE id=?",
+
+              (name, mobile, state, district, language, session["uid"]))
+
+            session["lang"] = language
+
+            flash("Your profile has been updated.", "success")
+
+            return redirect(url_for("profile"))
+
+        u = current_user()
+
+    body = """<div class="row justify-content-center"><div class="col-lg-8"><div class="cardx">
+
+    <h4 class="mb-3">Farmer profile</h4>
+
+    <form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}">
+
+    <div class="mb-3"><label class="form-label">Full name</label><input class="form-control" name="name" value="{{u['name'] or ''}}" required minlength="2"></div>
+
+    <div class="mb-3"><label class="form-label">Email (cannot be changed here)</label><input class="form-control" value="{{u['email'] or ''}}" disabled></div>
+
+    <div class="mb-3"><label class="form-label">Mobile</label><input class="form-control" name="mobile" value="{{u['mobile'] or ''}}"></div>
+
+    <div class="row"><div class="col-md-6 mb-3"><label class="form-label">State</label><input class="form-control" name="state" value="{{u['state'] or ''}}"></div>
+
+    <div class="col-md-6 mb-3"><label class="form-label">District</label><input class="form-control" name="district" value="{{u['district'] or ''}}"></div></div>
+
+    <div class="mb-3"><label class="form-label">Language</label><select class="form-select" name="language"><option value="en" {% if u['language']=='en' %}selected{% endif %}>English</option><option value="kn" {% if u['language']=='kn' %}selected{% endif %}>Kannada</option></select></div>
+
+    <button class="btn btn-green" type="submit">Save profile</button> <a class="btn btn-outline-secondary" href="{{url_for('dashboard')}}">Cancel</a>
+
+    </form></div></div></div>"""
+
+    return page("Profile", render_template_string(body, u=u))
+
+
+
+@app.route("/dashboard")
+@login_required
+def dashboard():
+    uid=session["uid"]
+    farms=one("SELECT COUNT(*) n FROM farms WHERE user_id=?",(uid,))["n"]
+    area=one("SELECT COALESCE(SUM(area),0) n FROM farms WHERE user_id=?",(uid,))["n"]
+    tasks=one("SELECT COUNT(*) n FROM tasks WHERE user_id=? AND done=0",(uid,))["n"]
+    recs=one("SELECT COUNT(*) n FROM recommendations WHERE user_id=?",(uid,))["n"]
+    recent=allrows("SELECT * FROM tasks WHERE user_id=? ORDER BY due_date LIMIT 5",(uid,))
+    farm_chart = [farms, tasks, recs, one("SELECT COUNT(*) n FROM journal WHERE user_id=?",(uid,))["n"]]
+    body="""<section class="hero-panel mb-4"><div class="row align-items-center g-3"><div class="col-lg-8"><div class="small text-uppercase fw-bold mb-2" style="letter-spacing:2px;color:#c7e7cd"><span class="pulse-dot me-2"></span> Your farm command centre</div><h1>Grow smarter.<br>Farm with confidence.</h1><p class="muted mb-4">Your fields, insights and farming plans — together in one intelligent workspace.</p><a class="btn btn-light fw-semibold me-2" href="/farms">+ Add your farm</a><a class="btn btn-outline-light" href="/recommendation">Explore crop insights</a></div><div class="col-lg-4"><div class="dashboard-hero-photo" role="img" aria-label="Green agricultural fields at sunrise"></div><div class="small text-center mt-2" style="color:#d9ecdc">SMARTAGRO INTELLIGENCE · FIELD TO MARKET</div></div></div></section>
+<div class="row g-3 mb-4">{% for label,val,ico in [('Registered farms',farms,'🌾'),('Total land',area,'🗺️'),('Pending activities',tasks,'📅'),('Saved recommendations',recs,'✨')] %}<div class="col-6 col-xl-3"><div class="cardx stat-card"><div class="d-flex justify-content-between"><div class="muted">{{label}}</div><span style="font-size:22px">{{ico}}</span></div><div class="metric mt-2">{{'%.2f'|format(val) if label=='Total land' else val}}</div><div class="muted small">Your farm overview</div></div></div>{% endfor %}</div>
+<div class="row g-3 mb-4"><div class="col-lg-8"><div class="cardx h-100"><div class="d-flex justify-content-between align-items-center mb-3"><div><h5 class="mb-1">Your farming toolkit</h5><div class="muted">Quick access to your most-used tools</div></div><span class="badge rounded-pill text-bg-success">Ready to explore</span></div><div class="row g-2"><div class="col-md-6"><a class="feature-tile text-decoration-none text-reset" href="/recommendation"><span class="feature-icon">🌱</span><span><b>Crop recommendations</b><small class="muted d-block">Find suitable crops from farm inputs</small></span></a></div><div class="col-md-6"><a class="feature-tile text-decoration-none text-reset" href="/weather"><span class="feature-icon">🌤️</span><span><b>Weather insights</b><small class="muted d-block">Check current local conditions</small></span></a></div><div class="col-md-6"><a class="feature-tile text-decoration-none text-reset" href="/satellite-mapping"><span class="feature-icon">🛰️</span><span><b>Land mapping</b><small class="muted d-block">Map and measure your plots</small></span></a></div><div class="col-md-6"><a class="feature-tile text-decoration-none text-reset" href="/modules/digital-twin"><span class="feature-icon">🧬</span><span><b>Digital farm twin</b><small class="muted d-block">Explore farm input scenarios</small></span></a></div></div></div></div><div class="col-lg-4"><div class="cardx h-100"><h5>Upcoming activities</h5><p class="muted small">Stay on top of important farm work.</p>{% if recent %}<ul class="list-unstyled mb-3">{% for t in recent %}<li class="py-2 border-bottom"><b>{{t['title']}}</b><div class="muted small">{{t['due_date']}}</div></li>{% endfor %}</ul>{% else %}<div class="text-center py-4"><div style="font-size:36px">🗓️</div><p class="muted small">No upcoming tasks yet.</p></div>{% endif %}<a class="btn btn-outline-success w-100" href="/calendar">Open farm calendar</a></div></div></div>
+<div class="dashboard-grid mb-4"><div class="cardx"><div class="d-flex justify-content-between align-items-center mb-3"><div><h5 class="mb-1">Farm activity overview</h5><div class="muted">Your saved farm records and task progress</div></div><span class="insight-chip"><span class="live-pulse"></span> Personal data</span></div><div class="chart-wrap"><canvas id="farmActivityChart" aria-label="Farm activity chart"></canvas></div></div><div class="cardx"><h5 class="mb-1">Your farm at a glance</h5><p class="muted">A quick view of land and activity indicators.</p><div class="row g-2 mt-2"><div class="col-6"><div class="p-3 rounded-3" style="background:var(--surface2)"><div class="muted">Registered farms</div><div class="metric">{{farms}}</div></div></div><div class="col-6"><div class="p-3 rounded-3" style="background:var(--surface2)"><div class="muted">Pending tasks</div><div class="metric">{{tasks}}</div></div></div><div class="col-12"><div class="d-flex justify-content-between small mb-1"><span>Land registered</span><b>{{'%.2f'|format(area)}} acres</b></div><div class="progress" style="height:9px"><div class="progress-bar bg-success" style="width:{{[area*5,100]|min}}%"></div></div><small class="muted">Visual indicator only; scale is capped for display.</small></div></div></div></div>
+<div class="row g-3 mb-4"><div class="col-md-4"><div class="crop-photo" style="background-image:url('')"><span>Healthy fields</span></div></div><div class="col-md-4"><div class="crop-photo" style="background-image:url(' 大香蕉?auto=format&fit=crop&w=900&q=85')"><span>Crop cultivation</span></div></div><div class="col-md-4"><div class="crop-photo" style="background-image:url('')"><span>Fresh harvest</span></div></div></div>
+<div class="row g-3 mb-4"><div class="col-md-4"><a class="photo-feature text-decoration-none" style="background-image:url()" href="/groundwater"><div><span class="small">WATER INTELLIGENCE</span><h5 class="mb-0 text-white">Groundwater explorer</h5></div></a></div><div class="col-md-4"><a class="photo-feature text-decoration-none" style="background-image:url()" href="/weather"><div><span class="small">LOCAL CONDITIONS</span><h5 class="mb-0 text-white">Weather centre</h5></div></a></div><div class="col-md-4"><a class="photo-feature text-decoration-none" style="background-image:url()" href="/market-prices"><div><span class="small">INDIAN MANDI</span><h5 class="mb-0 text-white">Market intelligence</h5></div></a></div></div><div class="d-flex align-items-center justify-content-between mb-3"><div><h5 class="mb-1">Explore SmartAgro</h5><div class="muted small">Tools for better farm decisions</div></div><a href="/reports" class="small text-success">View reports →</a></div><div class="row g-3"><div class="col-6 col-lg-3"><a class="feature-tile text-decoration-none text-reset h-100" href="/modules/climate-risk"><span class="feature-icon">🌦️</span><span><b>Climate risk</b><small class="muted d-block">Weather-based screening</small></span></a></div><div class="col-6 col-lg-3"><a class="feature-tile text-decoration-none text-reset h-100" href="/modules/weeds"><span class="feature-icon">🌿</span><span><b>Weed detection</b><small class="muted d-block">Image model screening</small></span></a></div><div class="col-6 col-lg-3"><a class="feature-tile text-decoration-none text-reset h-100" href="/modules/insurance"><span class="feature-icon">🛡️</span><span><b>Crop insurance</b><small class="muted d-block">Coverage and claim guidance</small></span></a></div><div class="col-6 col-lg-3"><a class="feature-tile text-decoration-none text-reset h-100" href="/market-prices"><span class="feature-icon">📈</span><span><b>Market prices</b><small class="muted d-block">Live mandi observations</small></span></a></div></div>"""
+    dashboard_body=render_template_string(body,farms=farms,area=area,tasks=tasks,recs=recs,recent=recent)
+    dashboard_body += """<script>document.addEventListener('DOMContentLoaded',()=>{const el=document.getElementById('farmActivityChart');if(el&&window.Chart){new Chart(el,{type:'bar',data:{labels:['Farms','Pending tasks','Recommendations','Journal entries'],datasets:[{label:'Your records',data:__FARM_CHART__,backgroundColor:['#2d8050','#e7ad45','#6e9fd1','#8aaf72'],borderRadius:9,maxBarThickness:42}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,ticks:{precision:0}},x:{grid:{display:false}}}}});}});</script>""".replace('__FARM_CHART__', json.dumps(farm_chart))
+    return render_template_string(BASE_HTML,title="Dashboard",body=dashboard_body,nav=NAV,endpoints=ENDPOINTS,user=current_user())
+@app.route("/farms", methods=["GET", "POST"])
+@login_required
+def farms():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()[:100]
+        area = num(request.form.get("area"), 0.01, 1e7)
+        unit = request.form.get("unit", "acre")
+        if unit not in {"acre", "hectare", "guntha", "square meter"}:
+            unit = "acre"
+        if not name or area is None:
+            flash("Enter a farm name and valid land area.", "danger")
+        else:
+            q("""INSERT INTO farms(user_id,name,state,district,village,area,unit,soil,irrigation,water,previous_crops,current_crops,created_at)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+              (session["uid"], name, request.form.get("state", "")[:80],
+               request.form.get("district", "")[:80], request.form.get("village", "")[:100],
+               area, unit, request.form.get("soil", "")[:50], request.form.get("irrigation", "")[:100],
+               request.form.get("water", "")[:30], request.form.get("previous", "")[:250],
+               request.form.get("current", "")[:250], stamp()))
+            flash("Farm saved successfully.", "success")
+            return redirect(url_for("farms"))
+
+    rows = allrows("SELECT * FROM farms WHERE user_id=? ORDER BY id DESC", (session["uid"],))
+    body = r"""<div class="row g-3">
+      <div class="col-lg-5"><div class="cardx"><h5 class="mb-3">Register a farm</h5>
+        <form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}">
+          <label class="form-label">Farm name</label><input class="form-control mb-2" name="name" maxlength="100" required>
+          <div class="row"><div class="col"><label class="form-label">State</label><input class="form-control mb-2" name="state" value="Karnataka"></div>
+          <div class="col"><label class="form-label">District</label><input class="form-control mb-2" name="district"></div></div>
+          <label class="form-label">Village</label><input class="form-control mb-2" name="village">
+          <label class="form-label">Land area</label><input class="form-control mb-2" name="area" type="number" min="0.01" step="any" required>
+          <label class="form-label">Unit</label><select class="form-select mb-2" name="unit">{% for x in ['acre','hectare','guntha','square meter'] %}<option>{{x}}</option>{% endfor %}</select>
+          <label class="form-label">Soil type</label><select class="form-select mb-2" name="soil">{% for x in ['Alluvial','Black','Red','Laterite','Sandy','Clay','Loamy','Unknown'] %}<option>{{x}}</option>{% endfor %}</select>
+          <label class="form-label">Irrigation method</label><input class="form-control mb-2" name="irrigation" placeholder="Drip, sprinkler, canal...">
+          <label class="form-label">Water availability</label><select class="form-select mb-2" name="water"><option>Low</option><option selected>Moderate</option><option>High</option></select>
+          <label class="form-label">Previous crops</label><input class="form-control mb-2" name="previous">
+          <label class="form-label">Current crops</label><input class="form-control mb-3" name="current">
+          <button class="btn btn-green w-100">Save farm</button>
+        </form></div></div>
+      <div class="col-lg-7"><div class="cardx"><div class="d-flex justify-content-between align-items-center mb-3"><h5 class="mb-0">Your farms</h5><span class="badge text-bg-success">{{rows|length}} registered</span></div>
+        {% if rows %}<div class="table-responsive"><table class="table align-middle"><thead><tr><th>Farm</th><th>Area</th><th>Soil</th><th>Actions</th></tr></thead><tbody>
+        {% for f in rows %}<tr><td><b>{{f['name']}}</b><div class="muted">{{f['village'] or ''}}{% if f['district'] %}, {{f['district']}}{% endif %}{% if f['state'] %}, {{f['state']}}{% endif %}</div></td>
+        <td>{{f['area']}} {{f['unit']}}</td><td>{{f['soil'] or 'Not recorded'}}</td><td class="text-nowrap"><a class="btn btn-sm btn-outline-success" href="{{url_for('satellite_mapping',farm_id=f['id'])}}">Map</a>
+        <form method="post" action="{{url_for('delete_farm',farm_id=f['id'])}}" class="d-inline" onsubmit="return confirm('Delete this farm and its saved plot boundaries?')"><input type="hidden" name="_csrf" value="{{csrf()}}"><button class="btn btn-sm btn-outline-danger">Delete</button></form></td></tr>{% endfor %}
+        </tbody></table></div>{% else %}<div class="text-center py-5"><div style="font-size:42px">🌱</div><h6>No farms registered yet</h6><p class="muted">Add your first farm to connect crop insights, weather and land mapping.</p></div>{% endif %}
+      </div></div></div>"""
+    return render_template_string(BASE_HTML, title="My Farms", body=render_template_string(body, rows=rows), nav=NAV, endpoints=ENDPOINTS, user=current_user())
+
+
+@app.route("/farms/<int:farm_id>/delete", methods=["POST"])
+@login_required
+def delete_farm(farm_id):
+    farm = owned_farm(farm_id)
+    if not farm:
+        abort(404)
+    q("DELETE FROM farms WHERE id=? AND user_id=?", (farm_id, session["uid"]))
+    flash("Farm and its saved plot boundaries were deleted.", "success")
+    return redirect(url_for("farms"))
+
+
+def _geojson_polygon_area_acres(geojson):
+    """Spherical polygon area estimate from GeoJSON [longitude, latitude] rings."""
+    from math import radians, sin
+    if not isinstance(geojson, dict) or geojson.get("type") != "Feature":
+        raise ValueError("Expected a GeoJSON Feature.")
+    geom = geojson.get("geometry") or {}
+    if geom.get("type") != "Polygon":
+        raise ValueError("Only polygon boundaries are supported.")
+    rings = geom.get("coordinates") or []
+    if not rings or len(rings[0]) < 4 or len(rings[0]) > 1000:
+        raise ValueError("Draw a polygon with at least three sides.")
+    ring = rings[0]
+    if ring[0] != ring[-1]:
+        raise ValueError("Polygon boundary must be closed.")
+    earth_radius = 6371008.8
+    area_m2 = 0.0
+    for i in range(len(ring) - 1):
+        lon1, lat1 = map(float, ring[i][:2]); lon2, lat2 = map(float, ring[i + 1][:2])
+        if not (-180 <= lon1 <= 180 and -90 <= lat1 <= 90 and -180 <= lon2 <= 180 and -90 <= lat2 <= 90):
+            raise ValueError("Coordinates are outside valid latitude/longitude ranges.")
+        area_m2 += radians(lon2 - lon1) * (2 + sin(radians(lat1)) + sin(radians(lat2)))
+    return abs(area_m2) * earth_radius * earth_radius / 2 / 4046.8564224
+
+
+@app.route("/satellite-mapping", methods=["GET", "POST"])
+@login_required
+def satellite_mapping():
+    farms_list = allrows("SELECT * FROM farms WHERE user_id=? ORDER BY name", (session["uid"],))
+    selected_id = request.values.get("farm_id", type=int)
+    selected = owned_farm(selected_id) if selected_id else (farms_list[0] if farms_list else None)
+    if request.method == "POST":
+        if not selected:
+            flash("Register a farm before saving a mapped boundary.", "warning")
+            return redirect(url_for("farms"))
+        name = request.form.get("plot_name", "My mapped plot").strip()[:100] or "My mapped plot"
+        try:
+            raw = request.form.get("geojson", "")
+            if len(raw) > 250000:
+                raise ValueError("Boundary data is too large.")
+            feature = json.loads(raw)
+            area_acres = _geojson_polygon_area_acres(feature)
+            if not (0.0001 <= area_acres <= 1e7):
+                raise ValueError("Calculated plot area is outside the supported range.")
+            q("INSERT INTO farm_plots(user_id,farm_id,name,geojson,area_acres,created_at) VALUES(?,?,?,?,?,?)",
+              (session["uid"], selected["id"], name, json.dumps(feature, separators=(",", ":")), area_acres, stamp()))
+            flash(f"Plot boundary saved. Approximate mapped area: {area_acres:.3f} acres.", "success")
+            return redirect(url_for("satellite_mapping", farm_id=selected["id"]))
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            flash(str(exc) or "Could not save this boundary.", "danger")
+    saved = allrows("SELECT * FROM farm_plots WHERE user_id=? AND farm_id=? ORDER BY id DESC", (session["uid"], selected["id"])) if selected else []
+    body = r"""<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css">
+    <div class="row g-3"><div class="col-lg-8"><div class="cardx"><div class="d-flex flex-wrap justify-content-between gap-2 align-items-center"><div><h5 class="mb-1">Satellite land mapping</h5><p class="muted mb-0">Draw and save your farm boundary. This is a user-drawn estimate, not a cadastral survey.</p></div>
+    {% if farms %}<form method="get"><select class="form-select" name="farm_id" onchange="this.form.submit()">{% for f in farms %}<option value="{{f['id']}}" {% if selected and selected['id']==f['id'] %}selected{% endif %}>{{f['name']}}</option>{% endfor %}</select></form>{% endif %}</div>
+    {% if selected %}<div id="farmMap" style="height:520px;border-radius:14px;margin-top:16px;background:#e8efe5"></div><form method="post" class="row g-2 mt-3"><input type="hidden" name="_csrf" value="{{csrf()}}"><input type="hidden" name="farm_id" value="{{selected['id']}}"><input type="hidden" name="geojson" id="geojson"><div class="col-md-5"><input class="form-control" name="plot_name" placeholder="Plot name" value="Main plot" required></div><div class="col"><button class="btn btn-green w-100" id="saveBoundary" disabled>Save drawn boundary</button></div></form><div class="muted mt-2" id="mapHint">Use the polygon tool on the map to draw your plot. Switch between satellite and street layers.</div>
+    {% else %}<div class="text-center py-5"><h6>Register a farm first</h6><a class="btn btn-green" href="/farms">Add your farm</a></div>{% endif %}</div></div>
+    <div class="col-lg-4"><div class="cardx"><h5>Saved plot boundaries</h5>{% if saved %}{% for p in saved %}<div class="border-bottom py-3"><b>{{p['name']}}</b><div class="metric">{{'%.3f'|format(p['area_acres'] or 0)}} <small class="fs-6">acres</small></div><div class="muted">Saved {{p['created_at']}}</div></div>{% endfor %}{% else %}<p class="muted">No boundaries saved for this farm yet.</p>{% endif %}
+    <div class="alert alert-info mt-3 small mb-0">Satellite imagery and map tiles require an internet connection. Boundaries are drawn by the user and are not automatically detected from satellite images.</div></div></div></div>
+    {% if selected %}<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script><script>
+    const map=L.map('farmMap').setView([12.5,76.5],8);
+    const street=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'});
+    const satellite=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles © Esri'});
+    satellite.addTo(map); L.control.layers({'Satellite':satellite,'Street':street}).addTo(map);
+    const drawn=new L.FeatureGroup();map.addLayer(drawn);
+    const savedFeatures={{saved_geojson|safe}};
+    savedFeatures.forEach(f=>{try{L.geoJSON(f).addTo(map)}catch(e){}});
+    if(savedFeatures.length){const bounds=L.featureGroup(savedFeatures.map(f=>L.geoJSON(f))).getBounds();if(bounds.isValid())map.fitBounds(bounds.pad(.15));}
+    map.addControl(new L.Control.Draw({draw:{polygon:{allowIntersection:false,showArea:true},polyline:false,rectangle:false,circle:false,circlemarker:false,marker:false},edit:{featureGroup:drawn}}));
+    map.on(L.Draw.Event.CREATED,e=>{drawn.clearLayers();drawn.addLayer(e.layer);document.getElementById('geojson').value=JSON.stringify(e.layer.toGeoJSON());document.getElementById('saveBoundary').disabled=false;document.getElementById('mapHint').textContent='Boundary ready. Save it to attach it to this farm.';});
+    map.on(L.Draw.Event.EDITED,()=>{const layer=drawn.getLayers()[0];if(layer)document.getElementById('geojson').value=JSON.stringify(layer.toGeoJSON());});
+    map.on(L.Draw.Event.DELETED,()=>{document.getElementById('geojson').value='';document.getElementById('saveBoundary').disabled=true;});
+    </script>{% endif %}"""
+    saved_geojson = [json.loads(row["geojson"]) for row in saved]
+    return render_template_string(BASE_HTML, title="Satellite Land Mapping", body=render_template_string(body, farms=farms_list, selected=selected, saved=saved, saved_geojson=json.dumps(saved_geojson)), nav=NAV, endpoints=ENDPOINTS, user=current_user())
+
+# ---------- Location-based climate history and seasonal outlook ----------
+_GW_CLIMATE_CACHE = {}
+_GW_CLIMATE_CACHE_TTL = 60 * 30
+
+def _month_key(iso_value):
+    return str(iso_value)[:7]
+
+def _month_label(key):
+    try: return datetime.strptime(key, "%Y-%m").strftime("%b %Y")
+    except Exception: return key
+
+def _monthly_from_hourly(payload, start_key=None, end_key=None):
+    hourly = payload.get("hourly") or {}
+    times = hourly.get("time") or []
+    rain = hourly.get("precipitation") or []
+    humidity = hourly.get("relative_humidity_2m") or []
+    grouped = {}
+    for i, stamp_value in enumerate(times):
+        key = _month_key(stamp_value)
+        if start_key and key < start_key: continue
+        if end_key and key > end_key: continue
+        bucket = grouped.setdefault(key, {"rain_values": [], "humidity_values": []})
+        if i < len(rain) and rain[i] is not None:
+            try: bucket["rain_values"].append(float(rain[i]))
+            except (TypeError, ValueError): pass
+        if i < len(humidity) and humidity[i] is not None:
+            try: bucket["humidity_values"].append(float(humidity[i]))
+            except (TypeError, ValueError): pass
+    result=[]
+    for key in sorted(grouped):
+        b=grouped[key]
+        result.append({"month":key,"label":_month_label(key),
+            "rainfall_mm":round(sum(b["rain_values"]),1) if b["rain_values"] else None,
+            "humidity_pct":round(sum(b["humidity_values"])/len(b["humidity_values"]),1) if b["humidity_values"] else None,
+            "rain_samples":len(b["rain_values"]),"humidity_samples":len(b["humidity_values"])})
+    return result
+
+def _month_shift(d, months):
+    idx=d.year*12+(d.month-1)+months
+    return date(idx//12,idx%12+1,1)
+
+@app.get('/groundwater/climate.json')
+@login_required
+def groundwater_climate_data():
+    lat=num(request.args.get('lat'),-90,90); lon=num(request.args.get('lon'),-180,180)
+    place=(request.args.get('place') or '').strip()[:250]
+    if lat is None or lon is None:
+        farm=user_default_farm(session['uid'])
+        if not place and farm:
+            place=', '.join(x for x in [farm['village'],farm['district'],farm['state']] if x)
+        if place:
+            try:
+                gr=requests.get('https://nominatim.openstreetmap.org/search',params={'q':place,'format':'jsonv2','limit':1},headers={'User-Agent':'SmartAgroAI/3.7 (location climate dashboard)'},timeout=12)
+                gr.raise_for_status(); found=gr.json()
+                if found: lat=float(found[0]['lat']); lon=float(found[0]['lon']); place=found[0].get('display_name',place)
+            except Exception:
+                log.exception('Groundwater climate geocoding failed')
+    if lat is None or lon is None:
+        return jsonify({"error":"Select a location or save a farm location to load climate intelligence."}),400
+    cache_key=(round(lat,3),round(lon,3))
+    cached=_GW_CLIMATE_CACHE.get(cache_key)
+    now=datetime.utcnow()
+    if cached and (now-cached['at']).total_seconds() < _GW_CLIMATE_CACHE_TTL:
+        return jsonify(cached['data'])
+    try:
+        # Six most recently completed calendar months; hourly reanalysis is
+        # aggregated locally to monthly rainfall totals and mean RH.
+        this_month=date.today().replace(day=1)
+        hist_start=_month_shift(this_month,-6)
+        hist_end=this_month-timedelta(days=1)
+        archive=requests.get('https://archive-api.open-meteo.com/v1/archive',params={
+            'latitude':lat,'longitude':lon,'start_date':hist_start.isoformat(),'end_date':hist_end.isoformat(),
+            'hourly':'precipitation,relative_humidity_2m','timezone':'auto','models':'best_match'
+        },timeout=35)
+        archive.raise_for_status()
+        historical=_monthly_from_hourly(archive.json(),hist_start.strftime('%Y-%m'),hist_end.strftime('%Y-%m'))
+        # ECMWF EC46/SEAS5 seasonal outlook. It is a model-based regional
+        # outlook, not a deterministic local weather prediction.
+        seasonal=requests.get('https://seasonal-api.open-meteo.com/v1/seasonal',params={
+            'latitude':lat,'longitude':lon,'hourly':'precipitation,relative_humidity_2m',
+            'forecast_days':183,'timezone':'auto','models':'ecmwf_seasonal_seamless','cell_selection':'land'
+        },timeout=45)
+        seasonal.raise_for_status()
+        forecast=_monthly_from_hourly(seasonal.json())
+        # Keep the six forecast months after the current month when present.
+        next_month=_month_shift(this_month,1).strftime('%Y-%m')
+        forecast=[x for x in forecast if x['month']>=next_month][:6]
+        data={"location":{"name":place or f'{lat:.4f}, {lon:.4f}','latitude':lat,'longitude':lon},
+            "historical":historical,"forecast":forecast,
+            "sources":[{"name":"Open-Meteo Historical Weather API (ERA5/ERA5-Land reanalysis)","url":"https://open-meteo.com/en/docs/historical-weather-api","type":"historical_reanalysis"},
+                       {"name":"ECMWF SEAS5 / EC46 via Open-Meteo Seasonal API","url":"https://open-meteo.com/en/docs/seasonal-forecast-api","type":"seasonal_model_outlook"}],
+            "generated_at":datetime.utcnow().isoformat(timespec='seconds')+'Z',
+            "notes":{"historical":"Grid-based reanalysis, not a local rain-gauge measurement. Months may be absent if the provider has no returned samples.",
+                     "forecast":"Ensemble seasonal outlook at about 36 km resolution; not bias-corrected. Use as a wet/dry tendency and planning signal, not a precise village-level prediction.",
+                     "humidity":"Forecast relative humidity is aggregated from the seasonal model's 6-hourly values; unavailable months remain blank."}}
+        if not historical: data['warnings']=['Historical provider returned no monthly samples for this location/date range.']
+        if not forecast: data.setdefault('warnings',[]).append('Seasonal provider returned no forecast months; check provider availability and retry.')
+        _GW_CLIMATE_CACHE[cache_key]={'at':now,'data':data}
+        return jsonify(data)
+    except requests.RequestException as exc:
+        log.warning('Groundwater climate provider unavailable: %s',exc)
+        return jsonify({"error":"Climate data provider is temporarily unavailable. Please retry later.","detail":str(exc)[:240]}),502
+    except Exception:
+        log.exception('Groundwater climate aggregation failed')
+        return jsonify({"error":"Climate data could not be processed for this location."}),500
+
+@app.route('/groundwater', methods=['GET','POST'])
+@login_required
+def groundwater():
+    farm=user_default_farm(session["uid"]); observations=allrows("SELECT * FROM groundwater_observations WHERE user_id=? ORDER BY observation_date DESC,id DESC LIMIT 500",(session["uid"],)); loc=""; search_lat=num(request.values.get('lat'),-90,90); search_lon=num(request.values.get('lon'),-180,180)
+    if request.method in ('POST','GET'):
+        lat=search_lat; lon=search_lon; loc=request.values.get('place','').strip()
+        if lat is not None and lon is not None: loc=f"{lat:.5f}, {lon:.5f}"
+        elif not loc and farm: loc=", ".join(x for x in [farm['village'],farm['district'],farm['state']] if x)
+        if not loc: flash("Share your location or enter a village / district.","warning")
+    body="""<div class='cardx mb-3'><h5>Groundwater intelligence · mapped well observations</h5><p class='muted'>Search a place or use GPS. The map can show location and imported well measurements. Optical satellite imagery cannot directly measure groundwater depth; depth requires CGWB/well monitoring or geophysical survey data. Potential-zone layers are screening only.</p><form method='get' id='gwform'><input type='hidden' name='lat' id='glat'><input type='hidden' name='lon' id='glon'><div class='row g-2'><div class='col-md-8'><input class='form-control' name='place' placeholder='Village, address or district' value='{{loc}}'></div><div class='col-md-4'><button class='btn btn-green w-100'>Search location</button></div></div><button type='button' class='btn btn-outline-success mt-2' onclick="navigator.geolocation.getCurrentPosition(p=>{document.getElementById('glat').value=p.coords.latitude;document.getElementById('glon').value=p.coords.longitude;document.getElementById('gwform').submit()},()=>alert('Allow location access or search by address.'))">Use my current location</button></form></div>
+<div class='cardx mb-3' id='gw-climate-card'><div class='d-flex justify-content-between align-items-center flex-wrap gap-2'><div><h5 class='mb-1'>Rainfall & humidity · monthly climate intelligence</h5><p class='muted small mb-0'>Six completed months of historical reanalysis and six months of ECMWF seasonal outlook.</p></div><button type='button' class='btn btn-outline-success btn-sm' id='gw-climate-refresh'>Refresh climate data</button></div><div id='gw-climate-status' class='small muted mt-3'>Choose a location above to load climate data.</div><div class='row g-3 mt-1'><div class='col-lg-6'><h6 class='text-success'>Historical · previous 6 completed months</h6><div class='table-responsive'><table class='table table-sm' id='gw-historical-table'><thead><tr><th>Month</th><th>Rainfall (mm)</th><th>Avg humidity</th></tr></thead><tbody></tbody></table></div></div><div class='col-lg-6'><h6 class='text-primary'>Seasonal outlook · next 6 months</h6><div class='table-responsive'><table class='table table-sm' id='gw-forecast-table'><thead><tr><th>Month</th><th>Rainfall (mm)</th><th>Avg humidity</th></tr></thead><tbody></tbody></table></div></div></div><div class='small muted mt-2' id='gw-climate-notes'></div><div class='small mt-2' id='gw-climate-sources'></div></div>
+<div class='cardx mb-3'><h5>Import groundwater monitoring CSV</h5><p class='muted small'>Required columns: latitude, longitude, depth_m. Optional: observation_date, well_name, source. Use real readings from a government monitoring dataset or a documented field survey.</p><form method='post' action='/groundwater/import' enctype='multipart/form-data'><input type='hidden' name='_csrf' value='{{csrf()}}'><input type='file' class='form-control mb-2' name='observations' accept='.csv,text/csv' required><button class='btn btn-outline-success'>Import readings</button></form></div>
+<div class='cardx mb-3'><div class='d-flex flex-wrap justify-content-between align-items-center gap-2'><div><h5>Groundwater & satellite explorer</h5><p class='muted mb-0'>Explore terrain context and overlay verified monitoring-well readings. Satellite imagery does not directly measure groundwater depth.</p></div><a class='btn btn-outline-success btn-sm' href='https://bhuvan-app1.nrsc.gov.in' target='_blank' rel='noopener'>Open ISRO–NRSC Bhuvan layers ↗</a></div><div id='gwmap' style='height:420px;border-radius:12px;margin-top:14px'></div><small class='muted'>Satellite layer is for surface/terrain context. Actual groundwater depth must come from CGWB/state monitoring wells or field surveys.</small><details class='mt-3'><summary class='fw-bold text-success'>Bhuvan NRSC groundwater / thematic map portal</summary><p class='muted small mt-2'>The national Bhuvan portal may restrict embedding in third-party websites. If the map does not load below, use the Open Bhuvan button above.</p><iframe title='ISRO NRSC Bhuvan portal' src='https://bhuvan-app1.nrsc.gov.in' loading='lazy' referrerpolicy='strict-origin-when-cross-origin' style='width:100%;height:480px;border:1px solid var(--line);border-radius:14px' sandbox='allow-scripts allow-same-origin allow-forms allow-popups'></iframe></details></div>{% if observations %}<div class='cardx'><h5>Available well readings ({{observations|length}})</h5><div class='table-responsive mt-3'><table class='table table-sm'><thead><tr><th>Well</th><th>Depth below ground</th><th>Observation date</th><th>Source</th></tr></thead><tbody>{% for o in observations %}<tr><td>{{o.well_name or 'Monitoring point'}}</td><td>{{'%.2f'|format(o.depth_m)}} m</td><td>{{o.observation_date or 'Not provided'}}</td><td>{{o.source or 'User supplied'}}</td></tr>{% endfor %}</tbody></table></div><small class='muted'>Depths are shown as supplied in the CSV. Compare dates, measurement methods and well identifiers before making irrigation decisions.</small></div><link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'><script src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'></script><script>const mm=L.map('gwmap').setView([15.3,75.7],6);const osm=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'});const sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri'});osm.addTo(mm);L.control.layers({'Street map':osm,'Satellite imagery':sat}).addTo(mm);const searchLat={{search_lat|tojson}};const searchLon={{search_lon|tojson}};if(searchLat!==null&&searchLon!==null){mm.setView([searchLat,searchLon],13);L.marker([searchLat,searchLon]).addTo(mm).bindPopup('Selected location · no measured depth').openPopup();}const wells={{ observations|map(attribute='latitude')|list|tojson }};const pts={{ observations|map(attribute='longitude')|list|tojson }};const depths={{ observations|map(attribute='depth_m')|list|tojson }};const names={{ observations|map(attribute='well_name')|list|tojson }};const dates={{ observations|map(attribute='observation_date')|list|tojson }};let bounds=[];for(let i=0;i<wells.length;i++){let pt=[wells[i],pts[i]];bounds.push(pt);L.marker(pt).addTo(mm).bindPopup((names[i]||'Monitoring point')+' · '+depths[i]+' m · '+(dates[i]||'date not supplied'));}if(bounds.length)mm.fitBounds(bounds,{padding:[25,25]});const gf=document.getElementById('gwform');gf.addEventListener('submit',async e=>{const place=gf.querySelector('[name=place]').value.trim();if(!place)return;e.preventDefault();try{const r=await fetch('https://nominatim.openstreetmap.org/search?format=json&q='+encodeURIComponent(place));const a=await r.json();if(a.length){mm.setView([+a[0].lat,+a[0].lon],12);L.marker([+a[0].lat,+a[0].lon]).addTo(mm).bindPopup(a[0].display_name).openPopup();}else alert('Location not found.');}catch(err){alert('Map search unavailable.');}});</script>{% else %}<div class='cardx muted'>No measured groundwater observations are available for this account yet. The map above remains available for GPS/address exploration. Import CGWB or verified field measurements to see actual depth values; no depth will be guessed.</div><link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'><script src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'></script><script>document.addEventListener('DOMContentLoaded',()=>{const m=L.map('gwmap').setView([15.3,75.7],6);const osm=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'});const sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri'});osm.addTo(m);L.control.layers({'Street map':osm,'Satellite imagery':sat}).addTo(m);const slat={{search_lat|tojson}};const slon={{search_lon|tojson}};if(slat!==null&&slon!==null){m.setView([slat,slon],13);L.marker([slat,slon]).addTo(m).bindPopup('Selected location · no measured depth').openPopup();}const form=document.getElementById('gwform');form.addEventListener('submit',async e=>{const place=form.querySelector('[name=place]').value.trim();if(!place)return;e.preventDefault();try{const r=await fetch('https://nominatim.openstreetmap.org/search?format=json&q='+encodeURIComponent(place));const a=await r.json();if(a.length){m.setView([+a[0].lat,+a[0].lon],12);L.marker([+a[0].lat,+a[0].lon]).addTo(m).bindPopup(a[0].display_name).openPopup();}else alert('Location not found.');}catch(err){alert('Map search unavailable.');}});});</script>{% endif %}<script>
+(async function(){const status=document.getElementById('gw-climate-status'),hist=document.querySelector('#gw-historical-table tbody'),fc=document.querySelector('#gw-forecast-table tbody'),notes=document.getElementById('gw-climate-notes'),sources=document.getElementById('gw-climate-sources'),form=document.getElementById('gwform');async function loadClimate(){status.textContent='Loading location-based climate data…';hist.innerHTML='';fc.innerHTML='';notes.textContent='';sources.innerHTML='';const params=new URLSearchParams(),la=document.getElementById('glat').value,lo=document.getElementById('glon').value,place=form.querySelector('[name=place]').value.trim();if(la&&lo){params.set('lat',la);params.set('lon',lo);}else if(place){params.set('place',place);}try{const r=await fetch('/groundwater/climate.json?'+params.toString()),d=await r.json();if(!r.ok)throw new Error(d.error||'Climate data unavailable');function rows(target,data){if(!data||!data.length){target.innerHTML='<tr><td colspan="3" class="muted">No provider data returned for this period.</td></tr>';return;}data.forEach(x=>{const tr=document.createElement('tr');[x.label,x.rainfall_mm===null?'—':x.rainfall_mm.toFixed(1),x.humidity_pct===null?'—':x.humidity_pct.toFixed(1)+'%'].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.appendChild(td);});target.appendChild(tr);});}rows(hist,d.historical);rows(fc,d.forecast);status.textContent='Location: '+d.location.name+' · '+d.location.latitude.toFixed(4)+', '+d.location.longitude.toFixed(4)+' · Updated '+new Date(d.generated_at).toLocaleString();notes.textContent=d.notes.historical+' '+d.notes.forecast+' '+d.notes.humidity;(d.sources||[]).forEach(x=>{const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent=x.name;a.className='me-3';sources.appendChild(a);});(d.warnings||[]).forEach(w=>{const el=document.createElement('div');el.className='text-warning';el.textContent=w;notes.appendChild(el);});}catch(e){status.textContent=e.message;status.className='small text-danger mt-3';}}document.getElementById('gw-climate-refresh').addEventListener('click',loadClimate);const q=new URLSearchParams(location.search);if(q.has('lat')&&q.has('lon')){document.getElementById('glat').value=q.get('lat');document.getElementById('glon').value=q.get('lon');loadClimate();}else if(form.querySelector('[name=place]').value.trim()){loadClimate();}})();
+</script>"""
+    # Monthly groundwater trend is aggregated only from actual imported observations.
+    from collections import defaultdict
+    monthly=defaultdict(list)
+    for ob in observations:
+        try:
+            key=datetime.strptime(str(ob['observation_date'])[:10],'%Y-%m-%d').strftime('%b %Y')
+            monthly[key].append(float(ob['depth_m']))
+        except (ValueError,TypeError):
+            continue
+    month_keys=[]
+    dated_months=[]
+    for ob in observations:
+        try: dated_months.append(datetime.strptime(str(ob['observation_date'])[:10],'%Y-%m-%d').date().replace(day=1))
+        except (ValueError,TypeError): pass
+    cursor=max(dated_months) if dated_months else date.today().replace(day=1)
+    for _ in range(12):
+        month_keys.insert(0,cursor.strftime('%b %Y'))
+        cursor=(cursor.replace(day=1)-timedelta(days=1)).replace(day=1)
+    month_values=[round(sum(monthly[k])/len(monthly[k]),2) if monthly.get(k) else None for k in month_keys]
+    body += """<section class='cardx mt-3'><div class='d-flex flex-wrap justify-content-between align-items-center gap-2'><div><h5>12-month groundwater intelligence</h5><p class='muted mb-0'>Monthly depth trend for the selected account's imported well observations. Missing months remain visible as gaps.</p></div><span class='insight-chip'>Measured records only</span></div><div class='gw-chart mt-3'><canvas id='gwMonthlyChart' aria-label='Monthly groundwater depth chart'></canvas></div><div class='row g-2 mt-2'><div class='col-6 col-lg-3'><div class='gw-stat'><small class='muted'>Groundwater depth</small><b id='gwLatestDepth'>—</b><small>latest measured value</small></div></div><div class='col-6 col-lg-3'><div class='gw-stat'><small class='muted'>Rainfall history</small><b>See climate panel</b><small>needs location climate data</small></div></div><div class='col-6 col-lg-3'><div class='gw-stat'><small class='muted'>Humidity history</small><b>See climate panel</b><small>needs location climate data</small></div></div><div class='col-6 col-lg-3'><div class='gw-stat'><small class='muted'>6-month forecast</small><b>ECMWF outlook</b><small>see monthly climate panel</small></div></div></div><div class='alert alert-light border small mt-3 mb-0'><b>Data quality:</b> Groundwater depth uses dated imported well measurements only. Missing months are shown as gaps. Rainfall and humidity use the separate cited climate-data panel; no groundwater forecast is inferred from climate alone.</div><div id='gw-chart-status' class='small muted mt-2' aria-live='polite'></div></section><script>document.addEventListener('DOMContentLoaded',()=>{const labels={{month_keys|tojson}};const vals={{month_values|tojson}};const cv=document.getElementById('gwMonthlyChart');if(cv&&window.Chart){new Chart(cv,{type:'line',data:{labels,datasets:[{label:'Average depth below ground (m)',data:vals,borderColor:'#16834d',backgroundColor:'#79c68b33',fill:true,tension:.3,spanGaps:false,pointRadius:5}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:true}},scales:{y:{reverse:true,title:{display:true,text:'Depth (m below ground level)'}},x:{grid:{display:false}}}}});}const v=vals.filter(x=>x!==null);if(v.length)document.getElementById('gwLatestDepth').textContent=v[v.length-1]+' m';const st=document.getElementById('gw-chart-status');if(st)st.textContent=window.Chart?(v.length?'Chart displays '+v.length+' months with measured observations; gaps are intentional.':'No dated readings in the displayed period. Import a dated well-observation CSV to populate the graph.'):'Chart library did not load. Check the network connection and refresh.';});</script>"""
+    return render_template_string(BASE_HTML,title='Groundwater Intelligence',body=render_template_string(body,observations=observations,loc=loc,search_lat=search_lat,search_lon=search_lon,month_keys=month_keys,month_values=month_values),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+@app.post('/groundwater/import')
+@login_required
+def groundwater_import():
+    f=request.files.get('observations')
+    if not f or not f.filename.lower().endswith('.csv'):
+        flash('Choose a CSV file.','danger'); return redirect(url_for('groundwater'))
+    try:
+        text=f.stream.read(2*1024*1024).decode('utf-8-sig'); reader=csv.DictReader(io.StringIO(text)); required={'latitude','longitude','depth_m'}
+        if not reader.fieldnames or not required.issubset({x.strip() for x in reader.fieldnames}): raise ValueError('CSV must contain latitude, longitude and depth_m columns.')
+        count=0
+        for row in reader:
+            lat=num(row.get('latitude'),-90,90); lon=num(row.get('longitude'),-180,180); depth=num(row.get('depth_m'),0,10000)
+            if lat is None or lon is None or depth is None: continue
+            q("INSERT INTO groundwater_observations(user_id,latitude,longitude,depth_m,observation_date,well_name,source,created_at) VALUES(?,?,?,?,?,?,?,?)",(session['uid'],lat,lon,depth,(row.get('observation_date') or '')[:30],(row.get('well_name') or '')[:120],(row.get('source') or 'User supplied CSV')[:200],stamp())); count+=1
+        if not count: raise ValueError('No valid observations found. Check the numeric coordinate and depth columns.')
+        flash(f'Imported {count} groundwater observations. Their source and dates remain visible.','success')
+    except Exception as exc: flash(str(exc),'danger')
+    return redirect(url_for('groundwater'))
+
+
+# ---------- Local service discovery and in-app booking ----------
+@app.route('/services', methods=['GET','POST'])
+@login_required
+def services():
+    uid=session['uid']; mine=allrows("SELECT * FROM service_providers WHERE user_id=? ORDER BY id DESC",(uid,))
+    if request.method=='POST' and request.form.get('action')=='provider':
+        name=request.form.get('name','').strip(); phone=request.form.get('phone','').strip(); typ=request.form.get('service_type','cold-storage')
+        if not name or not phone: flash('Provider name and phone are required.','danger')
+        else:
+            q("INSERT INTO service_providers(user_id,name,service_type,phone,state,district,village,address,capacity,price,details,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(uid,name,typ,phone,request.form.get('state',''),request.form.get('district',''),request.form.get('village',''),request.form.get('address',''),request.form.get('capacity',''),request.form.get('price',''),request.form.get('details',''),stamp())); flash('Your service listing is published. Farmers can now send booking requests.','success'); return redirect(url_for('services'))
+    typ=request.args.get('type','all'); district=request.args.get('district',(user_default_farm(uid)['district'] if user_default_farm(uid) else ''))[:80]
+    sql="SELECT * FROM service_providers WHERE active=1"; args=[]
+    if typ in ('cold-storage','harvester','tractor','other'): sql+=' AND service_type=?'; args.append(typ)
+    if district: sql+=' AND lower(district) LIKE ?'; args.append('%'+district.lower()+'%')
+    providers=allrows(sql+' ORDER BY id DESC',args); bookings=allrows("SELECT b.*,p.name provider,p.service_type FROM service_bookings b JOIN service_providers p ON p.id=b.provider_id WHERE b.user_id=? ORDER BY b.id DESC",(uid,))
+    body="""<div class='cardx mb-3'><h5>Find cold storage and harvest machinery</h5><form class='row g-2'><div class='col-md-4'><select class='form-select' name='type'><option value='all'>All services</option><option value='cold-storage'>Cold storage</option><option value='harvester'>Harvester / combine</option><option value='tractor'>Tractor / equipment</option></select></div><div class='col-md-5'><input class='form-control' name='district' placeholder='District' value='{{district}}'></div><div class='col-md-3'><button class='btn btn-green w-100'>Search providers</button></div></form><p class='muted small mt-2'>Listings are supplied by registered operators. Availability and prices must be confirmed by the provider.</p></div><div class='row g-3'>{% for p in providers %}<div class='col-md-6'><div class='cardx h-100'><span class='badge text-bg-success'>{{p.service_type.replace('-',' ').title()}}</span><h5 class='mt-2'>{{p.name}}</h5><p>{{p.address or p.village or ''}} · {{p.district or ''}}, {{p.state or ''}}</p><p class='muted'>Capacity: {{p.capacity or 'Not provided'}} · Price: {{p.price or 'Contact provider'}}</p><p>Contact: {{p.phone}}</p><p>{{p.details or ''}}</p><form method='post' action='/services/book/{{p.id}}'><input type='hidden' name='_csrf' value='{{csrf()}}'><label>Required date</label><input class='form-control mb-2' type='date' name='service_date' required><label>Quantity / area</label><input class='form-control mb-2' name='quantity' placeholder='e.g. 3 acres / 10 tonnes'><label>Farm location</label><input class='form-control mb-2' name='location' placeholder='Village, address'><label>Notes</label><input class='form-control mb-2' name='notes' placeholder='Crop, time, other requirements'><button class='btn btn-green w-100'>Request booking in SmartAgro</button></form></div></div>{% else %}<div class='col-12'><div class='cardx muted'>No providers listed yet for this search. Invite local cold-storage owners and machinery operators to register below.</div></div>{% endfor %}</div><div class='cardx mt-4'><h5>Register as a service provider</h5><form method='post' class='row g-2'><input type='hidden' name='_csrf' value='{{csrf()}}'><input type='hidden' name='action' value='provider'><div class='col-md-6'><input class='form-control' name='name' placeholder='Business / operator name' required></div><div class='col-md-6'><input class='form-control' name='phone' placeholder='Contact phone' required></div><div class='col-md-4'><select class='form-select' name='service_type'><option value='cold-storage'>Cold storage</option><option value='harvester'>Harvester / combine</option><option value='tractor'>Tractor / equipment</option><option value='other'>Other</option></select></div><div class='col-md-4'><input class='form-control' name='state' placeholder='State'></div><div class='col-md-4'><input class='form-control' name='district' placeholder='District'></div><div class='col-md-4'><input class='form-control' name='village' placeholder='Village'></div><div class='col-md-8'><input class='form-control' name='address' placeholder='Full address'></div><div class='col-md-4'><input class='form-control' name='capacity' placeholder='Capacity / machine'></div><div class='col-md-4'><input class='form-control' name='price' placeholder='Price / rate'></div><div class='col-md-4'><input class='form-control' name='details' placeholder='Availability and details'></div><div class='col-12'><button class='btn btn-outline-success'>Publish provider listing</button></div></form></div><div class='cardx mt-3'><h5>My booking requests</h5>{% for b in bookings %}<p class='border-bottom pb-2'><b>{{b.provider}}</b> · {{b.service_type}} · {{b.service_date}} · {{b.status}}<br><small>{{b.location}} · {{b.quantity}}</small></p>{% else %}<p class='muted'>No booking requests yet.</p>{% endfor %}</div>"""
+    return render_template_string(BASE_HTML,title='Nearby Services & Bookings',body=render_template_string(body,providers=providers,bookings=bookings,district=district),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+@app.post('/services/book/<int:provider_id>')
+@login_required
+def service_book(provider_id):
+    provider=one('SELECT id FROM service_providers WHERE id=? AND active=1',(provider_id,))
+    if not provider: abort(404)
+    q("INSERT INTO service_bookings(user_id,provider_id,service_date,quantity,location,notes,created_at) VALUES(?,?,?,?,?,?,?)",(session['uid'],provider_id,request.form.get('service_date'),request.form.get('quantity','')[:100],request.form.get('location','')[:250],request.form.get('notes','')[:500],stamp()))
+    flash('Booking request sent inside SmartAgro. The provider must confirm availability.','success'); return redirect(url_for('services'))
+
+@app.route('/provider/bookings')
+@login_required
+def provider_bookings():
+    rows=allrows("SELECT b.*,p.name provider FROM service_bookings b JOIN service_providers p ON p.id=b.provider_id WHERE p.user_id=? ORDER BY b.id DESC",(session['uid'],))
+    body="""<div class='cardx'><h5>Requests for my services</h5>{% for b in rows %}<div class='border-bottom py-3'><b>{{b.provider}}</b> · {{b.service_date}} · {{b.status}}<p class='mb-1'>{{b.location}} · {{b.quantity}}</p><small>{{b.notes}}</small><form method='post' action='/provider/bookings/{{b.id}}' class='d-flex gap-2 mt-2'><input type='hidden' name='_csrf' value='{{csrf()}}'><select class='form-select' name='status'><option>Requested</option><option>Accepted</option><option>Declined</option><option>Completed</option></select><button class='btn btn-outline-success'>Update</button></form></div>{% else %}<p class='muted'>No requests received.</p>{% endfor %}</div>"""
+    return render_template_string(BASE_HTML,title='Provider Booking Management',body=render_template_string(body,rows=rows),nav=NAV,endpoints=ENDPOINTS,user=current_user())
+
+@app.post('/provider/bookings/<int:booking_id>')
+@login_required
+def provider_booking_update(booking_id):
+    status=request.form.get('status','Requested')
+    if status not in ('Requested','Accepted','Declined','Completed'): abort(400)
+    q("UPDATE service_bookings SET status=? WHERE id=? AND provider_id IN (SELECT id FROM service_providers WHERE user_id=?)",(status,booking_id,session['uid']))
+    flash('Booking status updated.','success'); return redirect(url_for('provider_bookings'))
+
+
+# ---------- V3.8 unified crop intelligence (shared by recommendation, comparison and simulator) ----------
+CROP_PROFILES = [
+("Rice","Clay/loam",5.5,7.0,120,180,120,80,40,1200,2500,25,35,120,"Kharif","High"),
+("Wheat","Loam/clay loam",6.0,7.5,100,150,60,40,40,450,650,10,25,120,"Rabi","Medium"),
+("Maize","Loam",5.5,7.5,80,120,120,60,40,500,800,18,32,100,"Kharif/Rabi","Medium"),
+("Ragi","Red/lateritic",5.0,7.0,60,100,40,20,20,400,800,20,30,110,"Kharif","Low"),
+("Pearl millet","Sandy/loam",5.5,7.5,50,80,40,20,20,250,600,25,35,85,"Kharif","Low"),
+("Sorghum","Black/loam",5.5,8.0,60,100,80,40,40,400,800,25,32,110,"Kharif/Rabi","Low"),
+("Chickpea","Black/loam",6.0,8.0,20,40,20,40,20,400,650,15,25,110,"Rabi","Low"),
+("Pigeon pea","Black/red",5.5,7.5,30,60,20,50,20,600,1000,20,30,160,"Kharif","Low"),
+("Green gram","Sandy loam",6.0,7.5,20,40,20,40,20,350,600,25,35,65,"Kharif/Zaid","Low"),
+("Black gram","Clay loam",6.0,7.5,20,40,20,40,20,500,750,25,35,80,"Kharif/Rabi","Low"),
+("Groundnut","Sandy loam",5.5,7.0,20,40,40,40,40,500,1000,22,30,110,"Kharif/Rabi","Medium"),
+("Soybean","Loam",6.0,7.5,30,60,20,60,40,600,1000,20,30,105,"Kharif","Medium"),
+("Mustard","Loam",6.0,7.5,40,60,40,20,20,300,500,10,25,120,"Rabi","Low"),
+("Sunflower","Loam",6.0,8.0,40,60,60,40,40,400,700,20,30,100,"Kharif/Rabi","Medium"),
+("Sesame","Sandy loam",5.5,7.5,20,40,20,20,20,350,600,25,35,90,"Kharif","Low"),
+("Cotton","Black soil",5.5,8.0,60,100,80,40,40,700,1300,21,30,160,"Kharif","High"),
+("Sugarcane","Deep loam",6.0,8.0,150,250,150,60,60,1500,2500,20,35,300,"Year-round","High"),
+("Potato","Sandy loam",5.0,6.5,100,150,120,60,100,500,750,15,25,100,"Rabi","High"),
+("Tomato","Loam",5.5,7.5,100,150,100,50,50,600,1000,18,30,110,"Year-round","High"),
+("Onion","Loam",6.0,7.5,80,120,100,50,50,350,550,13,25,120,"Rabi/Kharif","Medium"),
+("Chilli","Well-drained loam",5.5,7.0,100,150,100,50,50,600,1000,20,30,150,"Kharif/Rabi","High"),
+("Okra","Loam",6.0,7.5,80,120,80,40,40,500,800,22,32,90,"Kharif/Zaid","Medium"),
+("Brinjal","Loam",5.5,7.0,100,150,100,50,50,600,1000,20,30,150,"Year-round","High"),
+("Cabbage","Loam",6.0,7.5,100,150,120,60,60,400,700,15,25,100,"Rabi","Medium"),
+("Cauliflower","Loam",6.0,7.5,100,150,120,60,60,400,700,15,25,100,"Rabi","Medium"),
+("Carrot","Sandy loam",5.5,7.0,60,100,60,40,40,300,500,15,25,100,"Rabi","Low"),
+("Cucumber","Sandy loam",5.5,7.0,80,120,80,40,40,400,700,22,32,80,"Zaid/Kharif","Medium"),
+("Watermelon","Sandy loam",5.5,7.0,60,100,60,40,40,300,500,22,32,90,"Zaid","Medium"),
+("Pumpkin","Loam",5.5,7.5,60,100,60,40,40,400,700,20,30,100,"Kharif/Zaid","Low"),
+("Banana","Deep loam",6.0,7.5,180,250,200,60,200,1200,2200,20,35,300,"Year-round","High"),
+("Papaya","Well-drained loam",6.0,7.0,100,150,100,50,50,1000,1500,22,32,240,"Year-round","High"),
+("Mango","Deep loam",5.5,7.5,80,120,100,50,50,750,2500,24,35,1500,"Year-round","Medium"),
+("Turmeric","Loam",5.5,7.5,100,150,100,50,50,1000,2000,20,30,240,"Kharif","Medium"),
+("Ginger","Loam",5.5,6.5,100,150,100,50,50,1500,3000,20,30,240,"Kharif","Medium"),
+("Garlic","Loam",6.0,7.5,80,120,100,50,50,350,550,12,25,120,"Rabi","Medium"),
+("Coriander","Loam",6.0,8.0,40,60,30,20,20,300,500,15,25,100,"Rabi","Low"),
+("Lentil","Loam",6.0,8.0,20,40,20,40,20,300,500,15,25,110,"Rabi","Low"),
+("Peas","Loam",6.0,7.5,40,60,40,40,20,400,650,12,22,100,"Rabi","Medium"),
+("Cowpea","Sandy loam",5.5,7.5,20,40,20,40,20,400,750,22,32,75,"Kharif/Zaid","Low"),
+("Jowar","Black/loam",5.5,8.0,60,100,80,40,40,400,800,25,32,110,"Kharif/Rabi","Low"),
+("Barley","Loam",6.0,8.0,40,60,40,20,20,300,500,12,25,110,"Rabi","Low"),
+("Sweet potato","Sandy loam",5.5,7.0,60,100,60,40,40,750,1500,21,30,120,"Kharif/Rabi","Medium"),
+("Capsicum","Loam",5.5,7.0,100,150,100,50,50,600,1000,18,28,120,"Rabi","High"),
+("Bottle gourd","Loam",6.0,7.5,80,120,80,40,40,500,800,22,32,100,"Kharif/Zaid","Medium"),
+("Cluster bean","Sandy loam",6.0,8.0,20,40,20,30,20,250,500,25,35,90,"Kharif","Low"),
+("Sesbania","Clay loam",5.5,7.5,20,40,20,20,20,500,1000,22,32,90,"Kharif","Low"),
+]
+def _crop_score(profile, x):
+    name,soil,phlo,phhi,nlo,nhi,plo,phi,klo,rlo,rhi,tlo,thi,dur,season,water=profile
+    khi=max(klo*2,klo+20)
+    plo,phi=sorted((plo,phi))
+    score=100.0; reasons=[]
+    ph=x.get("ph")
+    if ph is not None:
+        delta=max(phlo-ph,0,ph-phhi); score-=min(28,delta*13)
+        reasons.append("pH suitable" if delta==0 else "pH outside preferred range")
+    st=(x.get("soil") or "").lower()
+    if st and st not in ("any","unknown",""):
+        tokens=[v.strip().lower() for v in soil.replace("/"," ").split()]
+        if any(v in st or st in v for v in tokens): reasons.append("soil match")
+        elif not any(v in st for v in ("loam","black","clay","sandy","red")): score-=8; reasons.append("soil match uncertain")
+        else: score-=12; reasons.append("soil texture less suitable")
+    for key,lo,hi in (("n",nlo,nhi),("p",plo,phi),("k",klo,khi)):
+        val=x.get(key)
+        if val is not None:
+            gap=max(lo-val,0,val-hi); score-=min(12,gap/max(hi,1)*18)
+    rain=x.get("rainfall")
+    if rain is not None:
+        if rain<rlo: score-=min(25,(rlo-rain)/max(rlo,1)*25); reasons.append("rainfall may be insufficient")
+        elif rain>rhi: score-=min(22,(rain-rhi)/max(rhi,1)*18); reasons.append("excess rainfall risk")
+        else: reasons.append("rainfall range suitable")
+    temp=x.get("temp")
+    if temp is not None:
+        if temp<tlo: score-=min(18,(tlo-temp)*2)
+        elif temp>thi: score-=min(22,(temp-thi)*2)
+        else: reasons.append("temperature suitable")
+    requested_season=x.get("season","")
+    if requested_season and requested_season.lower() not in ("any","all","") and "year-round" not in season.lower() and requested_season.lower() not in season.lower():
+        score-=8; reasons.append("season window may not align")
+    water=x.get("water","")
+    if water.lower() in ("low","limited","rainfed") and profile[-1]=="High": score-=14; reasons.append("high irrigation demand")
+    elif water.lower() in ("high","assured","good") and profile[-1]=="Low": reasons.append("water supply adequate")
+    score=max(0,min(100,round(score)))
+    pest_focus={"Rice":"Stem borer, brown planthopper, blast","Wheat":"Rusts, aphids, termites","Maize":"Fall armyworm, stem borer, leaf blights","Cotton":"Pink bollworm, whitefly, sucking pests","Tomato":"Fruit borer, whitefly, early blight","Groundnut":"Leaf spot, rust, leaf miner","Chickpea":"Pod borer, wilt","Pigeon pea":"Pod borer, wilt","Potato":"Late blight, early blight, aphids","Banana":"Rhizome / pseudostem weevil, Sigatoka","Sugarcane":"Early shoot borer, top borer, smut","Chilli":"Thrips, mites, fruit rot","Onion":"Thrips, purple blotch","Brinjal":"Shoot and fruit borer, whitefly"}.get(name,"Scout locally prevalent borers, sucking pests and foliar diseases")
+    known=sum(x.get(k) is not None and x.get(k)!="" for k in ("ph","n","p","k","rainfall","temp")) + sum(bool(x.get(k)) for k in ("soil","season","water"))
+    confidence="Low" if known<=1 else ("Moderate" if known<=4 else "Higher")
+    return {"name":name,"score":score,"confidence":confidence,"soil":soil,"ph":f"{phlo:.1f}–{phhi:.1f}","duration":dur,"season":season,"water_need":water,"pest_focus":pest_focus,"reasons":reasons[:4],"n":f"{nlo}-{nhi}","p":f"{plo}-{phi}","k":f"{klo}-{khi}","rain":f"{rlo}-{rhi}","temp":f"{tlo}-{thi}"}
+def _intelligence_inputs():
+    """Optional values stay None when unknown; never convert missing soil data to zero."""
+    x={}
+    for k in ("ph","n","p","k","rainfall","temp"):
+        x[k]=num(request.values.get(k),0 if k in ("n","p","k","rainfall") else -10,5000 if k=="rainfall" else 1000)
+    x["soil"]=request.values.get("soil","").strip()[:60]
+    x["season"]=request.values.get("season","").strip()
+    x["water"]=request.values.get("water","").strip()
+    x["humidity"]=num(request.values.get("humidity"),0,100)
+    x["previous_crop"]=request.values.get("previous_crop","").strip()[:80]
+    x["expected_yield_qtl_acre"]=num(request.values.get("expected_yield_qtl_acre"),0,10000)
+    x["cost_per_acre"]=num(request.values.get("cost_per_acre"),0,100000000)
+    return x
+
+def _market_crop_key(value):
+    value=re.sub(r"[^a-z0-9 ]+"," ",str(value or "").lower())
+    aliases={"maize":"maize","corn":"maize","pigeon pea":"arhar tur","tur":"arhar tur","red gram":"arhar tur","green gram":"moong","black gram":"urad","pearl millet":"bajra","sorghum":"jowar","finger millet":"ragi","chilli":"green chilli","onion":"onion","tomato":"tomato","potato":"potato"}
+    return aliases.get(value.strip(),value.strip())
+
+def fetch_crop_market_prices():
+    """Return only actual data.gov.in mandi observations; never synthesize prices."""
+    if not MARKET_API_KEY:
+        return {}, "Live mandi prices need DATA_GOV_IN_API_KEY in the hosting environment."
+    try:
+        response=requests.get(f"{MARKET_API_BASE_URL}/{MARKET_RESOURCE_ID}",params={"api-key":MARKET_API_KEY,"format":"json","limit":100,"offset":0},timeout=15)
+        response.raise_for_status(); payload=response.json()
+        records=payload.get("records") or []
+        prices={}
+        for row in records:
+            commodity=row.get("commodity") or row.get("Commodity") or ""
+            key=_market_crop_key(commodity)
+            raw=row.get("modal_price") or row.get("Modal Price") or row.get("modal price")
+            try: price=float(str(raw).replace(",",""))
+            except (TypeError,ValueError): continue
+            if price<=0: continue
+            arrival=row.get("arrival_date") or row.get("Arrival_Date") or row.get("date") or ""
+            item={"price":price,"market":row.get("market") or row.get("Market") or "Mandi","district":row.get("district") or row.get("District") or "","state":row.get("state") or row.get("State") or "","date":arrival,"min":row.get("min_price") or row.get("Min Price") or "","max":row.get("max_price") or row.get("Max Price") or ""}
+            if key not in prices or str(arrival)>str(prices[key].get("date","")): prices[key]=item
+        return prices, None if records else "The mandi provider returned no observations in its first page."
+    except Exception:
+        log.exception("Mandi price lookup failed")
+        return {}, "Live mandi prices are temporarily unavailable from the data provider."
+
+def _rank_crops(x, names=None, market_prices=None):
+    """Shared nine-engine ranking; optional missing evidence is excluded, not zeroed."""
+    return _intelligence_rank(CROP_PROFILES, _crop_score, x, names=names, market_prices=market_prices)
+
+def _intel_form(title, action, results=None, selected=None, weather_data=None, weather_error=None, market_prices=None, market_error=None, district_data=None, default_district=""):
+    results=results or []; market_prices=market_prices or {}
+    district_data=district_data or {"available":False,"message":"District history is not available for this location."}
+    for crop in results:
+        crop["market"]=market_prices.get(_market_crop_key(crop["name"]))
+        crop["district_yield"]=district_data.get("benchmarks",{}).get(crop["name"])
+    return render_template_string(BASE_HTML,title=title,nav=NAV,endpoints=ENDPOINTS,user=current_user(),body=render_template_string(r"""
+<style>
+.crop-result{border:1px solid var(--line,#dce6d9);border-radius:16px;padding:16px;margin:12px 0;background:var(--card,#fff)}
+.crop-score{font-size:1.65rem;font-weight:800;color:#237447}.crop-meter{height:8px;border-radius:10px;background:#e8eee7;overflow:hidden}.crop-meter span{display:block;height:100%;background:linear-gradient(90deg,#8dbb62,#21834d)}
+.crop-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-top:12px}.crop-fact{background:rgba(100,140,90,.08);border-radius:10px;padding:10px;min-width:0}.crop-fact small{display:block;color:var(--muted,#687568);font-size:.75rem}.crop-fact b{font-size:.9rem;overflow-wrap:anywhere}
+@media(max-width:600px){.crop-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.crop-result{padding:13px}}
+</style>
+<div class="cardx mb-3"><div class="d-flex justify-content-between flex-wrap gap-2 align-items-center"><div><h5 class="mb-1">Your farm conditions</h5><p class="muted mb-0">Start with location and the details you know. Soil-test values are optional.</p></div><span class="badge text-bg-success">Farmer-friendly mode</span></div>
+{% if weather_data %}<div class="alert alert-success py-2 mt-3 mb-2"><b>Live local weather · {{weather_data.place}}</b><br>{{weather_data.description|title}} · {{weather_data.temp}}°C · Humidity {{weather_data.humidity}}% · Current rain {{weather_data.rain}} mm · Wind {{weather_data.wind}} m/s<br><small>Weather is location-based, not a direct measurement of soil moisture.</small></div>{% elif weather_error %}<div class="alert alert-warning py-2 mt-3">{{weather_error}} You can still continue with the details you know.</div>{% endif %}
+<form method="post" class="row g-3" id="cropIntelForm"><input type="hidden" name="_csrf" value="{{csrf()}}"><input type="hidden" name="latitude" id="farmLatitude" value="{{request.values.get('latitude','')}}"><input type="hidden" name="longitude" id="farmLongitude" value="{{request.values.get('longitude','')}}">
+<div class="col-12"><label class="form-label">Farm location (village / district / city)</label><div class="input-group"><input class="form-control" name="city" id="farmCity" value="{{request.values.get('city', default_city)}}" placeholder="e.g. Mandya, Karnataka"><button type="button" class="btn btn-outline-success" onclick="smartAgroUseGPS()">◎ Use GPS</button></div><small class="text-muted">GPS needs browser permission and HTTPS. Saved farm location is used by default.</small></div>
+<div class="col-md-6"><label class="form-label">District (for historical crop records)</label><input class="form-control" name="district" value="{{request.values.get('district', default_district)}}" placeholder="e.g. Mandya"><small class="text-muted">Used only to look up district-level history, not to replace your farm soil data.</small></div>
+<div class="col-md-4"><label class="form-label">Soil type (optional)</label><select class="form-select" name="soil"><option value="">I don't know / Skip</option>{% for s in ['Loam','Sandy loam','Clay','Clay loam','Black soil','Red soil','Lateritic','Sandy'] %}<option value="{{s}}" {% if vals.get('soil')==s %}selected{% endif %}>{{s}}</option>{% endfor %}</select></div>
+<div class="col-md-4"><label class="form-label">Growing season</label><select class="form-select" name="season"><option value="">Any / Not sure</option>{% for s in ['Kharif','Rabi','Zaid','Year-round'] %}<option {% if vals.get('season')==s %}selected{% endif %}>{{s}}</option>{% endfor %}</select></div>
+<div class="col-md-4"><label class="form-label">Water availability</label><select class="form-select" name="water"><option value="">Not sure</option>{% for s in ['Low','Rainfed','Medium','Assured','High'] %}<option {% if vals.get('water')==s %}selected{% endif %}>{{s}}</option>{% endfor %}</select></div>
+<details class="col-12"><summary class="fw-semibold text-success">Advanced soil and climate values (all optional)</summary><div class="row g-3 pt-3">{% for key,label,pholder in fields %}<div class="col-md-4"><label class="form-label">{{label}}</label><input class="form-control" type="{{'text' if key=='previous_crop' else 'number'}}" {% if key!='previous_crop' %}step="any"{% endif %} name="{{key}}" value="{{vals.get(key) if vals.get(key) is not none else ''}}" placeholder="{{pholder}}"></div>{% endfor %}</div><small class="text-muted">Leave unknown values blank. N, P and K are soil-test measurements, not weather data.</small></details>
+<div class="col-12"><button class="btn btn-green w-100 w-md-auto">{{button}}</button></div></form></div>
+{% if results %}<div class="cardx"><div class="d-flex justify-content-between align-items-center flex-wrap gap-2"><h5 class="mb-0">{{result_title}}</h5><span class="badge text-bg-success">{{results|length}} crop options</span></div><p class="muted mt-2">Rankings are transparent agronomic screening scores, not yield guarantees. Crops are shown by name only; no field photographs are used.</p>
+{% if district_data.available %}<div class="alert alert-light border mt-3"><b>District crop history · {{district_data.district}}</b><div class="small text-muted">Latest observed APY year: {{district_data.history_year}} · Recent yield reference period: {{district_data.period}} · Source: {{district_data.source}}</div><div class="mt-2"><b>Crops recorded in this district:</b> {{district_data.history_crops|join(', ') or 'No crop names available for this period.'}}</div><div class="small text-muted mt-1">These are district-level historical records. They do not indicate what an individual farm grew or will produce.</div></div>{% else %}<div class="alert alert-secondary mt-3"><b>District history not connected</b><div class="small">{{district_data.message}}</div></div>{% endif %}
+{% for c in results %}<article class="crop-result"><div class="d-flex justify-content-between align-items-start gap-3"><div><div class="text-muted small">Recommended crop #{{loop.index}}</div><h4 class="mb-1">{{c.name}}</h4><span class="badge text-bg-light border">{{c.season}}</span> <span class="badge text-bg-light border">{{c.confidence}} data confidence</span></div><div class="text-end"><div class="crop-score">{{c.score}}<small class="fs-6">/100</small></div><small class="text-muted">Suitability</small></div></div><div class="crop-meter mt-2"><span style="width:{{c.score}}%"></span></div>
+<div class="crop-facts"><div class="crop-fact"><small>Water demand</small><b>{{c.water_need}}</b></div><div class="crop-fact"><small>Growing duration</small><b>{{c.duration}} days</b></div><div class="crop-fact"><small>Preferred soil</small><b>{{c.soil}}</b></div><div class="crop-fact"><small>Rainfall range</small><b>{{c.rain}} mm</b></div><div class="crop-fact"><small>Temperature range</small><b>{{c.temp}}°C</b></div><div class="crop-fact"><small>Preferred pH</small><b>{{c.ph}}</b></div><div class="crop-fact"><small>N target range*</small><b>{{c.n}} kg/ha</b></div><div class="crop-fact"><small>P target range*</small><b>{{c.p}} kg/ha</b></div><div class="crop-fact"><small>K target range*</small><b>{{c.k}} kg/ha</b></div></div>
+<div class="mt-3"><b>Why this crop ranked here</b><p class="mb-1 small">{{c.reasons|join(' · ') or 'General profile match; more farm details can improve ranking.'}}</p><b class="small">Pest scouting focus:</b> <span class="small">{{c.pest_focus}}</span></div>
+<details class="mt-2"><summary class="small fw-semibold text-success">View 9 intelligence engines and evidence</summary><div class="table-responsive mt-2"><table class="table table-sm"><thead><tr><th>Engine</th><th>Signal</th><th>Evidence / limitation</th></tr></thead><tbody>{% for key,label in [('agronomic','Agronomic'),('climate','Climate'),('seasonal','Seasonal'),('water','Water'),('rotation','Crop rotation'),('disease','Disease-risk compatibility'),('market','Market'),('economic','Economics'),('ml','Machine learning')] %}<tr><td>{{label}}</td><td>{% if c.intelligence.get(key) is not none %}{{'%.0f'|format(c.intelligence.get(key))}}/100{% else %}Not scored{% endif %}</td><td class="small">{{c.intelligence_notes.get(key)}}</td></tr>{% endfor %}</tbody></table></div><small class="text-muted">{{c.method}}. {{c.ml_status}}. Evidence coverage: {{(c.evidence_coverage*100)|round|int}}%. Missing inputs are not treated as zero.</small></details>
+{% if c.district_yield %}<div class="mt-3 p-3 rounded-3 border"><b>District historical yield reference · {{district_data.district}}</b><div class="row g-2 mt-1"><div class="col-4"><small class="text-muted d-block">Median</small><strong>{{c.district_yield.median}}</strong></div><div class="col-4"><small class="text-muted d-block">Middle range</small><strong>{{c.district_yield.low}}–{{c.district_yield.high}}</strong></div><div class="col-4"><small class="text-muted d-block">Records</small><strong>{{c.district_yield.records}}</strong></div></div><div class="small text-muted">Observed period: {{c.district_yield.years}} · {{c.district_yield.unit}}. This is a district historical benchmark, NOT a farm-specific yield prediction, guaranteed yield, or crop suitability score. Actual farm yield depends on field conditions, management, variety, rainfall and other factors.</div></div>{% elif district_data.available and not request.values.get('season') %}<div class="mt-3 small text-muted">Choose Kharif, Rabi or another season above to view a comparable district yield reference for {{c.name}}. Seasonal records are not pooled when the season is unknown.</div>{% elif district_data.available %}<div class="mt-3 small text-muted">No matching historical yield rows for {{c.name}} in {{district_data.district}} for this season. No estimate is displayed.</div>{% endif %}
+<div class="mt-3 p-3 rounded-3" style="background:rgba(45,125,75,.07)"><b>Current mandi price</b><div>{% if c.market %}<strong>₹{{'%.0f'|format(c.market.price)}} / quintal</strong> <span class="small text-muted">· {{c.market.market}}, {{c.market.district}}, {{c.market.state}} · {{c.market.date}}</span>{% if c.market.min or c.market.max %}<div class="small text-muted">Min: {{c.market.min or '—'}} · Max: {{c.market.max or '—'}}</div>{% endif %}{% else %}<span class="small text-muted">No matching live mandi observation returned for this crop.</span>{% endif %}</div></div>
+</article>{% endfor %}<p class="small text-muted">*N-P-K ranges are broad profile reference ranges, not fertilizer application doses. Confirm nutrient needs using a soil test and local agricultural recommendations. Market prices are provider observations and may vary by mandi, grade and arrival date.</p></div>
+{% elif market_error %}<div class="small text-muted mt-2">Market data note: {{market_error}}</div>{% endif %}
+<script>
+function smartAgroUseGPS(){const b=document.querySelector('#cropIntelForm button[onclick]');if(!navigator.geolocation){alert('GPS is not supported by this browser.');return;}b.disabled=true;b.textContent='Locating…';navigator.geolocation.getCurrentPosition(p=>{document.getElementById('farmLatitude').value=p.coords.latitude;document.getElementById('farmLongitude').value=p.coords.longitude;document.getElementById('farmCity').value='GPS location';b.disabled=false;b.textContent='✓ GPS added';},e=>{b.disabled=false;b.textContent='◎ Use GPS';alert('Could not access location. Allow location permission or enter your village/district.');},{enableHighAccuracy:false,timeout:12000,maximumAge:300000});}
+</script>
+""",fields=[("ph","Soil pH","e.g. 6.5"),("n","Nitrogen (kg/ha)","soil test result"),("p","Phosphorus (kg/ha)","soil test result"),("k","Potassium (kg/ha)","soil test result"),("rainfall","Expected seasonal rainfall (mm)","if known"),("temp","Average temperature °C","if known"),("humidity","Humidity (%)","if known"),("previous_crop","Previous crop","optional"),("expected_yield_qtl_acre","Expected yield (quintal/acre)","optional"),("cost_per_acre","Cultivation cost per acre (₹)","optional")],vals=request.values,results=results,button={"recommend":"Find suitable crops","compare":"Compare crop suitability","simulator":"Simulate changed conditions"}[action],result_title={"recommend":"Top 8 recommended crops","compare":"Crop comparison – shared scoring engine","simulator":"What-if results"}[action],action=action,weather_data=weather_data,weather_error=weather_error,market_error=market_error,default_city=selected or "",district_data=district_data,default_district=default_district))
+
+@app.route("/crop-recommendation",methods=["GET","POST"],endpoint="recommend_page")
+@login_required
+def recommend_page():
+    farm=user_default_farm(session["uid"])
+    saved_city=", ".join(v for v in ([farm["village"],farm["district"],farm["state"]] if farm else []) if v)
+    city=request.values.get("city","").strip() or saved_city
+    lat=num(request.values.get("latitude"),-90,90); lon=num(request.values.get("longitude"),-180,180)
+    weather_data,weather_error=weather_for_location(lat=lat,lon=lon) if lat is not None and lon is not None else (weather_for_location(city=city) if city else (None,"Add your farm location or use GPS for automatic local weather."))
+    inputs=_intelligence_inputs()
+    if not inputs.get("previous_crop") and farm and farm["previous_crops"]:
+        inputs["previous_crop"]=str(farm["previous_crops"]).split(",")[-1].strip()
+    if inputs.get("temp") is None and weather_data: inputs["temp"]=weather_data["temp"]
+    if inputs.get("humidity") is None and weather_data: inputs["humidity"]=weather_data["humidity"]
+    market_prices,market_error=fetch_crop_market_prices() if request.method=="POST" else ({},None)
+    results=_rank_crops(inputs,market_prices=market_prices)[:8] if request.method=="POST" else []
+    district_name=(farm["district"] if farm and farm["district"] else "")
+    if request.method=="POST":
+        district_name=request.values.get("district", "").strip() or district_name or city
+    district_data=district_crop_context((DATA_DIR / "raw" / "karnataka_apy.csv") if (DATA_DIR / "raw" / "karnataka_apy.csv").is_file() else (BASE / "data" / "raw" / "karnataka_apy.csv"), district_name, inputs.get("season", ""), [c["name"] for c in results]) if request.method=="POST" else {"available":False,"message":"Submit a recommendation with your district to view its historical crop and yield context."}
+    return _intel_form("Crop Recommendation","recommend",results,selected=city,weather_data=weather_data,weather_error=weather_error,market_prices=market_prices,market_error=market_error,district_data=district_data,default_district=district_name)
+
+@app.route("/crop-comparison",methods=["GET","POST"],endpoint="compare")
+@login_required
+def compare():
+    farm=user_default_farm(session["uid"])
+    saved_city=", ".join(v for v in ([farm["village"],farm["district"],farm["state"]] if farm else []) if v)
+    city=request.values.get("city","").strip() or saved_city
+    lat=num(request.values.get("latitude"),-90,90); lon=num(request.values.get("longitude"),-180,180)
+    weather_data,weather_error=weather_for_location(lat=lat,lon=lon) if lat is not None and lon is not None else (weather_for_location(city=city) if city else (None,"Add your farm location or use GPS for automatic local weather."))
+    inputs=_intelligence_inputs()
+    if not inputs.get("previous_crop") and farm and farm["previous_crops"]:
+        inputs["previous_crop"]=str(farm["previous_crops"]).split(",")[-1].strip()
+    if inputs.get("temp") is None and weather_data: inputs["temp"]=weather_data["temp"]
+    if inputs.get("humidity") is None and weather_data: inputs["humidity"]=weather_data["humidity"]
+    market_prices,market_error=fetch_crop_market_prices() if request.method=="POST" else ({},None)
+    results=_rank_crops(inputs,market_prices=market_prices) if request.method=="POST" else []
+    return _intel_form("Crop Comparison","compare",results,selected=city,weather_data=weather_data,weather_error=weather_error,market_prices=market_prices,market_error=market_error)
+@app.route("/what-if-simulator",methods=["GET","POST"],endpoint="simulator")
+@login_required
+def simulator():
+    baseline=[]; scenario=[]
+    if request.method=="POST":
+        shared={"soil":request.form.get("soil",""),"season":request.form.get("season",""),"water":request.form.get("water","")}
+        base={k:num(request.form.get("base_"+k),0 if k in ("n","p","k","rainfall") else -10,5000 if k=="rainfall" else 1000) for k in ("ph","n","p","k","rainfall","temp")}
+        after={k:num(request.form.get(k),0 if k in ("n","p","k","rainfall") else -10,5000 if k=="rainfall" else 1000) for k in ("ph","n","p","k","rainfall","temp")}
+        base_all=_rank_crops({**base,**shared})
+        baseline=base_all[:8]
+        scenario=_rank_crops({**after,**shared})[:8]
+        base_scores={c["name"]:c["score"] for c in base_all}
+        for c in scenario: c["change"]=c["score"]-base_scores.get(c["name"],0)
+    body=render_template_string(r"""
+<div class="cardx mb-3"><h5>What-if crop simulator</h5><p class="muted">Enter current farm conditions, then change scenario values. Both sets use the same crop recommendation scoring engine.</p>
+<form method="post"><input type="hidden" name="_csrf" value="{{csrf()}}"><div class="row g-3">
+<div class="col-lg-6"><h6>Current / baseline conditions</h6>{% for k,label in fields %}<label>{{label}}</label><input class="form-control mb-2" name="base_{{k}}" placeholder="Baseline {{label}}" required>{% endfor %}</div>
+<div class="col-lg-6"><h6>What-if scenario</h6>{% for k,label in fields %}<label>{{label}}</label><input class="form-control mb-2" name="{{k}}" placeholder="Scenario {{label}}" required>{% endfor %}</div>
+<div class="col-md-4"><label>Soil texture</label><select class="form-select" name="soil"><option>Loam</option><option>Sandy loam</option><option>Clay</option><option>Clay loam</option><option>Black soil</option><option>Red soil</option><option>Lateritic</option></select></div>
+<div class="col-md-4"><label>Season</label><select class="form-select" name="season"><option>Kharif</option><option>Rabi</option><option>Zaid</option><option>Year-round</option></select></div>
+<div class="col-md-4"><label>Water availability</label><select class="form-select" name="water"><option>Low</option><option>Rainfed</option><option>Medium</option><option>Assured</option><option>High</option></select></div>
+<div class="col-12"><button class="btn btn-green">Compare baseline vs scenario</button></div></div></form></div>
+{% if baseline %}<div class="row g-3"><div class="col-lg-6"><div class="cardx"><h5>Baseline top 8</h5>{% for c in baseline %}<div class="d-flex justify-content-between border-bottom py-2"><b>{{loop.index}}. {{c.name}}</b><span>{{c.score}}/100</span></div>{% endfor %}</div></div><div class="col-lg-6"><div class="cardx"><h5>Scenario top 8</h5>{% for c in scenario %}<div class="d-flex justify-content-between border-bottom py-2"><b>{{loop.index}}. {{c.name}}</b><span>{{c.score}}/100 · {% if c.change>0 %}+{% endif %}{{c.change}}</span></div>{% endfor %}</div></div></div>{% endif %}
+""",fields=[("ph","Soil pH"),("n","Nitrogen kg/ha"),("p","Phosphorus kg/ha"),("k","Potassium kg/ha"),("rainfall","Seasonal rainfall mm"),("temp","Average temperature °C")],baseline=baseline,scenario=scenario)
+    return page("What-If Simulator",body)
+@app.route("/weather",methods=["GET","POST"],endpoint="weather")
+@login_required
+def weather():
+    farm=user_default_farm(session["uid"]); city=request.values.get("city","").strip()
+    if not city and farm: city=", ".join(v for v in [farm["village"],farm["district"],farm["state"]] if v)
+    data,error=weather_for_location(city=city) if city else (None,"Enter your farm village, district or city.")
+    body=render_template_string("""<div class='cardx mb-3'><h5>Live farm weather</h5><form method='get' class='row g-2'><div class='col-md-9'><input class='form-control' name='city' value='{{city}}' placeholder='Village, district or city'></div><div class='col-md-3'><button class='btn btn-green w-100'>Fetch weather</button></div></form><p class='muted mt-2'>Weather uses Open-Meteo live forecast with geocoding; no API key is required. Ensure Render has outbound internet access.</p></div>{% if error %}<div class='alert alert-warning'>{{error}}</div>{% endif %}{% if data %}<div class='cardx'><h5>{{data.place}}</h5><div class='row g-3'><div class='col-md-3'><div class='metric'>{{data.temp}}°C</div><small>Temperature</small></div><div class='col-md-3'><div class='metric'>{{data.humidity}}%</div><small>Humidity</small></div><div class='col-md-3'><div class='metric'>{{data.rain}} mm</div><small>Current precipitation</small></div><div class='col-md-3'><div class='metric'>{{data.wind}} m/s</div><small>Wind speed</small></div></div><p class='mt-3'>Conditions: <b>{{data.description}}</b></p><h6>3-day forecast</h6><div class='table-responsive'><table class='table'><tr><th>Date</th><th>Min °C</th><th>Max °C</th><th>Rain probability</th></tr>{% for i in range(data.days|length) %}<tr><td>{{data.days[i]}}</td><td>{{data.min_temps[i]}}</td><td>{{data.max_temps[i]}}</td><td>{{data.rain_probs[i]}}%</td></tr>{% endfor %}</table></div></div>{% endif %}""",city=city,data=data,error=error)
+    return page("Weather Insights",body)
+@app.route("/fertilizer",methods=["GET","POST"],endpoint="fertilizer")
+@login_required
+def fertilizer():
+    crop=request.values.get("crop","Rice"); stage=request.values.get("stage","Basal"); area=num(request.values.get("area","1"),0.01,100000) or 1
+    recs={
+    "Rice":[("Urea","46% N","Nitrogen source; split application guided by crop stage and soil test"),("DAP","18-46-0","Basal phosphorus and starter nitrogen"),("MOP","0-0-60","Potassium source where soil test indicates need"),("NPK 10-26-26","10-26-26","Compound fertilizer option; confirm nutrient requirement")],
+    "Wheat":[("Urea","46% N","Split nitrogen between basal and active tillering as locally advised"),("DAP","18-46-0","Basal phosphorus"),("MOP","0-0-60","Potassium only where soil test indicates")],
+    "Maize":[("Urea","46% N","Split nitrogen across basal, knee-high and pre-tasseling stages"),("DAP","18-46-0","Basal phosphorus"),("NPK 20-20-0-13","20-20-0-13","Balanced N-P-S option where sulphur is needed")],
+    "Tomato":[("NPK 19-19-19","19-19-19","Water-soluble balanced nutrition for fertigation/foliar use only as label permits"),("Calcium nitrate","15.5% N + Ca","Calcium and nitrate source; avoid mixing concentrated stock with phosphates/sulphates"),("MOP","0-0-60","Potassium source subject to soil and crop stage")],
+    "Groundnut":[("Gypsum","Ca + S","Calcium and sulphur near pegging where recommended"),("SSP","16% P2O5 + S","Phosphorus and sulphur source"),("Urea","46% N","Use starter N only as local recommendation")]}
+    chosen=recs.get(crop,recs["Rice"])
+    body=render_template_string("""<div class='cardx'><h5>Crop nutrient recommendation</h5><form method='get' class='row g-2'><div class='col-md-4'><label>Crop</label><select name='crop' class='form-select'>{% for c in crops %}<option {% if crop==c %}selected{% endif %}>{{c}}</option>{% endfor %}</select></div><div class='col-md-3'><label>Crop stage</label><select name='stage' class='form-select'><option>Basal</option><option>Vegetative</option><option>Flowering</option><option>Fruiting / grain filling</option></select></div><div class='col-md-3'><label>Area (acre)</label><input class='form-control' name='area' value='{{area}}' type='number' min='.01' step='.01'></div><div class='col-md-2 d-flex align-items-end'><button class='btn btn-green w-100'>Advise</button></div></form><p class='muted mt-3'>Indicative product categories and nutrient grades, not a blanket dose. Final quantity must come from a current soil test, state agricultural university package of practices and product label.</p><div class='table-responsive'><table class='table'><tr><th>Fertilizer product</th><th>Grade / nutrients</th><th>Use</th></tr>{% for r in recs %}<tr><td><b>{{r[0]}}</b></td><td>{{r[1]}}</td><td>{{r[2]}}</td></tr>{% endfor %}</table></div><h6 class='mt-3'>Examples of established Indian product ranges</h6><ul><li><b>IFFCO:</b> <a href="https://www.iffco.in/en/dap-18-46-0" target="_blank" rel="noopener">DAP 18-46-0</a>, <a href="https://www.iffco.in/en/primary-nutrients" target="_blank" rel="noopener">urea, NPK 12-32-16, 10-26-26</a> and <a href="https://www.iffco.in/en/water-soluble-fertilisers" target="_blank" rel="noopener">water-soluble 19-19-19 / MAP 12-61-0</a>.</li><li><b>Coromandel (Gromor):</b> <a href="https://www.coromandel.biz/products-services/complex/" target="_blank" rel="noopener">10-26-26, 12-32-16, 20-20-0-13 and other complex grades</a>.</li><li><b>Other licensed suppliers:</b> KRIBHCO, RCF, FACT, Zuari and state-cooperative outlets; verify exact grade and FCO label on the bag.</li></ul><div class='alert alert-info'>Examples are product ranges, not a paid ranking or live-stock claim. Compare registered grade, batch, MRP and dealer invoice locally. No live inventory or market-price feed is connected in this build.</div></div>""",crop=crop,stage=stage,area=area,crops=sorted(set(p[0] for p in CROP_PROFILES)),recs=chosen)
+    return page("Fertilizer Advisor",body)
+@app.route("/pest-advisory",methods=["GET","POST"],endpoint="pest")
+@login_required
+def pest():
+    crop=request.values.get("crop","Rice")
+    pests={"Rice":[("Stem borer","Scout deadhearts / whiteheads; use pheromone traps and remove affected tillers."),("Brown planthopper","Avoid excess nitrogen, monitor lower stems and conserve natural enemies."),("Blast","Use resistant varieties, balanced N and avoid prolonged leaf wetness.")],"Cotton":[("Pink bollworm","Use pheromone traps, timely crop termination and remove infested bolls."),("Whitefly","Monitor leaf undersides, conserve parasitoids and avoid broad-spectrum sprays.")],"Tomato":[("Fruit borer","Use pheromone traps, remove damaged fruits and monitor larvae."),("Whitefly / leaf curl","Use healthy seedlings, reflective mulch and vector monitoring.")],"Maize":[("Fall armyworm","Scout whorls, destroy egg masses and use biocontrol where available.")]}
+    advice=pests.get(crop,[("Integrated pest management","Identify pest accurately, scout field and use cultural / mechanical / biological controls first.")])
+    body=render_template_string("""<div class='cardx'><h5>Crop protection – integrated pest management</h5><form method='get' class='row g-2'><div class='col-md-8'><select class='form-select' name='crop'>{% for c in crops %}<option {% if crop==c %}selected{% endif %}>{{c}}</option>{% endfor %}</select></div><div class='col-md-4'><button class='btn btn-green w-100'>Show advice</button></div></form>{% for p,a in advice %}<div class='border-bottom py-3'><b>{{p}}</b><p class='mb-0'>{{a}}</p></div>{% endfor %}<h6 class='mt-3'>Biological / lower-residue options to discuss with a qualified adviser</h6><ul><li><b>Azadirachtin (neem-based):</b> registered formulation category for selected sucking / chewing pests; confirm crop-pest label.</li><li><b>Bacillus thuringiensis (Bt):</b> biological larvicide category for susceptible caterpillars; timing and target species matter.</li><li><b>Beauveria bassiana:</b> microbial insect-pathogen formulation category for selected insects; field humidity and label conditions matter.</li></ul><div class='alert alert-warning mt-3'><b>Registered pesticide selection:</b> These are active-ingredient / biological categories, not a claim that every formulation is approved for every crop. No pesticide brand or chemical is prescribed without verified pest diagnosis, crop label and current CIB&amp;RC registration. Check the current approved label / state agriculture department advisory and buy only sealed products from licensed dealers. Follow label dose, PPE, pre-harvest interval, re-entry interval and pollinator / aquatic safety. Never mix products unless the label permits.</div></div>""",crop=crop,crops=sorted(set(p[0] for p in CROP_PROFILES)),advice=advice)
+    return page("Pest Risk",body)
+# Register safe informational placeholders for other navigation endpoints absent in this source archive.
+def module_workspace(module):
+    labels={"satellite_mapping":"Satellite Land Mapping","doctor":"AI Crop Doctor","journal":"Crop Health Journal","irrigation":"Smart Irrigation","seed":"Seed Selection","rotation":"Crop Rotation","intercropping":"Intercropping","weeds":"Weed Detection","yield_page":"Yield Prediction","profit":"Profit Calculator","market":"Market Prices","schemes":"Government Schemes","storage":"Storage Management","harvest":"Harvest Planner","calendar":"Farm Calendar","digital_twin":"Digital Twin","climate":"Climate Risk","insurance":"Crop Insurance","assistant":"AI Farming Assistant","community":"Community Hub","reports":"Reports","settings":"Settings"}
+    title=labels.get(module,module.replace("_"," ").title())
+    return page(title,"<div class='cardx'><h5>"+title+"</h5><p>This module is present in the navigation. Its detailed workflow is not included in the uploaded V3.7.1 source package.</p></div>")
+# Bind every remaining navigation endpoint to an explicit page to avoid broken menu links.
+for _ep in sorted(set(ENDPOINTS.values())):
+    if _ep not in app.view_functions:
+        app.add_url_rule("/workspace/"+_ep,endpoint=_ep,view_func=login_required(lambda ep=_ep: module_workspace(ep)),methods=["GET","POST"])
+
+
+# Navigation endpoint fallbacks are registered above.
+
+
+# Backward-compatible URLs used by earlier V3.x releases and existing bookmarks.
+for _path, _endpoint in [
+    ("/recommendation","recommend_page"),("/crop/compare","compare"),
+    ("/crop/simulator","simulator"),("/pest-risk","pest"),
+    ("/crop-doctor","doctor"),("/health-journal","journal"),
+    ("/calendar","calendar"),("/profit-calculator","profit"),
+    ("/irrigation","irrigation"),("/harvest-planner","harvest"),
+    ("/assistant","assistant"),("/community","community"),
+    ("/reports","reports"),("/settings","settings"),
+    ("/modules/weeds","weeds"),("/digital-twin","digital_twin"),
+    ("/climate-risk","climate"),("/insurance","insurance"),
+    ("/government-schemes","schemes"),("/market-prices","market"),
+    ("/yield-prediction","yield_page"),("/storage","storage"),
+    ("/seed-selection","seed"),("/crop-rotation","rotation"),
+    ("/intercropping","intercropping"),("/weed-detection","weeds"),
+    ("/satellite-mapping","satellite_mapping")]:
+    if not any(r.rule == _path for r in app.url_map.iter_rules()):
+        app.add_url_rule(_path, endpoint=_endpoint+"_legacy_"+str(abs(hash(_path))), view_func=app.view_functions[_endpoint], methods=["GET","POST"])
+
+@app.route('/nearby-services')
+@login_required
+def nearby_services(): return redirect(url_for('services'))
+
+# ---------- PWA ----------
+@app.route("/manifest.json")
+def manifest():
+    return jsonify({"name":"SmartAgro AI","short_name":"SmartAgro","start_url":"/","display":"standalone","background_color":"#F5F8F1","theme_color":"#245C3A","description":APP_TAGLINE,"icons":[{"src":"/static/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]})
+@app.route("/service-worker.js")
+def service_worker():
+    js="""const CACHE='smartagro-shell-v1';const SHELL=['/','/offline','/manifest.json','/static/icon.svg'];self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL))));self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(fetch(e.request).then(r=>{if(r.ok&&new URL(e.request.url).origin===location.origin){const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));}return r;}).catch(()=>caches.match(e.request).then(r=>r||caches.match('/offline'))));});"""
+    return app.response_class(js,mimetype="application/javascript")
+@app.route("/offline")
+def offline():
+    return "<h2>SmartAgro AI is offline</h2><p>Previously cached pages may be available. Live weather and AI services need an internet connection.</p>"
+
+@app.errorhandler(403)
+def forbidden(e): return "Access denied.",403
+@app.errorhandler(404)
+def missing(e): return "Page not found.",404
+@app.errorhandler(413)
+def too_large(e): return "Upload too large. Maximum size is 8 MB.",413
+
+if __name__=="__main__":
+    app.run(host="0.0.0.0",port=int(os.getenv("PORT","5000")),debug=os.getenv("FLASK_DEBUG","false").lower()=="true")
