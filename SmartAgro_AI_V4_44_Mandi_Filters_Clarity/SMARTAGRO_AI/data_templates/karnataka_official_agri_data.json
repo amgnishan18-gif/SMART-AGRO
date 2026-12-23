@@ -1,0 +1,876 @@
+{
+  "schema_version": 1,
+  "generated_from": "Official ICAR Telephone Directory 2026 and UAS Bengaluru release list 2016-17 to 2025-26",
+  "last_checked": "2026-12-20",
+  "kvk_directory_source": "https://www.icar.gov.in/sites/default/files/Circulars/ICAR-Telephone-Directory-2026-1.pdf",
+  "uas_release_source": "https://www.uasbangalore.edu.in/wp-content/uploads/2026/08/List-of-Crop-Varieties-10-years-E.pdf",
+  "kvks": [
+    {
+      "name": "Bagalkote",
+      "district": "Bagalkote",
+      "head": "Dr Gurudatt M Hegde",
+      "office_phone": "8147572913",
+      "mobile": "9448797475",
+      "email": "kvkbkg@uasd.in",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Ballari",
+      "district": "Ballari",
+      "head": "Dr Palaiah P",
+      "office_phone": "9480696317",
+      "mobile": "8105559675",
+      "email": "pckvkballari@uasraichur.edu.in",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Belagavi I",
+      "district": "Belagavi",
+      "head": "Dr D A Mhetre",
+      "office_phone": "7019461855",
+      "mobile": "9595011502",
+      "email": "pcbelgaum@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Belagavi II",
+      "district": "Belagavi",
+      "head": "Dr Manjunath Chouradi",
+      "office_phone": "9035904805",
+      "mobile": "9060467699",
+      "email": "klekvk@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Bengaluru Rural",
+      "district": "Bengaluru Rural",
+      "head": "Dr Hanumantharaya B G",
+      "office_phone": "9449866928",
+      "mobile": "9886118815",
+      "email": "kvkbrd@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Bidar",
+      "district": "Bidar",
+      "head": "Dr Barikara Umesh",
+      "office_phone": "9480696318",
+      "mobile": "9948313525",
+      "email": "kvkbidar2013@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Chamarajanagar",
+      "district": "Chamarajanagar",
+      "head": "Dr Naresh N T",
+      "office_phone": "9449866933",
+      "mobile": "9449666435",
+      "email": "kvkchnagara@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Chikkaballapura",
+      "district": "Chikkaballapura",
+      "head": "Dr Papireddy M",
+      "office_phone": "9449866930",
+      "mobile": "9480999802",
+      "email": "kvkcbpura@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Chikkamagaluru",
+      "district": "Chikkamagaluru",
+      "head": "Dr A T Krishnamurthy",
+      "office_phone": "8660222357",
+      "mobile": "9480838203",
+      "email": "kvkmudigereicar@uahs.edu.in",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Chitradurga",
+      "district": "Chitradurga",
+      "head": "Dr Parashurama Chandravamshi",
+      "office_phone": "9844103949",
+      "mobile": "9480838201",
+      "email": "parashuramcv@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Dakshina Kannada",
+      "district": "Dakshina Kannada",
+      "head": "Dr T J Ramesha",
+      "office_phone": "8762543060",
+      "mobile": "8794706468",
+      "email": "kvkdkmlr@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Davanagere",
+      "district": "Davanagere",
+      "head": "Dr Devaraja T N",
+      "office_phone": "08192-263462",
+      "mobile": "9449856876",
+      "email": "dvgkvk@yahoo.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Dharwad",
+      "district": "Dharwad",
+      "head": "Dr K P Gundannavar",
+      "office_phone": "9448495342",
+      "mobile": "9355993257",
+      "email": "kvkdwd@uasd.in",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Gadag",
+      "district": "Gadag",
+      "head": "Dr Sudha V Mankani",
+      "office_phone": "9480552339",
+      "mobile": "9480552339",
+      "email": "kvkhulkoti@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Hassan",
+      "district": "Hassan",
+      "head": "Dr Rajegowda",
+      "office_phone": "9449866932",
+      "mobile": "9019065158",
+      "email": "hassan.kvk@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Haveri",
+      "district": "Haveri",
+      "head": "Dr A H Biradar",
+      "office_phone": "9448495338",
+      "mobile": "7829891560",
+      "email": "kvkhvr@uasd.in",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Kalaburagi I",
+      "district": "Kalaburagi",
+      "head": "Dr Raju G Teg gelli",
+      "office_phone": "9480696315",
+      "mobile": "9448408397",
+      "email": "kvkglb.in@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Kalaburagi II",
+      "district": "Kalaburagi",
+      "head": "Dr P Vasudev Naik",
+      "office_phone": "9480696348",
+      "mobile": "9739598464",
+      "email": "pckvkrwd@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Kodagu",
+      "district": "Kodagu",
+      "head": "Dr Muralidhara B M",
+      "office_phone": "7259240293",
+      "mobile": "9005847283",
+      "email": "iihrkvkgk@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Kolar",
+      "district": "Kolar",
+      "head": "Dr Shivanand Hongal",
+      "office_phone": "9480696395",
+      "mobile": "8147572913",
+      "email": "kvkkolar2012@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Koppala",
+      "district": "Koppala",
+      "head": "Dr Raghavendra Yaligar",
+      "office_phone": "9480696316",
+      "mobile": "8217440909",
+      "email": "pckvkkoppal@uasraichur.edu.in",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Mandya",
+      "district": "Mandya",
+      "head": "Dr Kamalabai Koodagi",
+      "office_phone": "8762626880",
+      "mobile": "9449864250",
+      "email": "kvkmandya@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Mysuru",
+      "district": "Mysuru",
+      "head": "Dr B N Gnanesh",
+      "office_phone": "7483699146",
+      "mobile": "7893900859",
+      "email": "jsskvk@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Raichur",
+      "district": "Raichur",
+      "head": "Dr Timmanna",
+      "office_phone": "9480696314",
+      "mobile": "8073463079",
+      "email": "pckvkraichur@uasraichur.edu.in",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Ramanagara",
+      "district": "Ramanagara",
+      "head": "Dr Shweta B S",
+      "office_phone": "9449866918",
+      "mobile": "8867574561",
+      "email": "kvkramanagara@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Shivamogga",
+      "district": "Shivamogga",
+      "head": "Dr C Sunil",
+      "office_phone": "9480838976",
+      "mobile": "9663321332",
+      "email": "shimogakvk@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Tumakuru I",
+      "district": "Tumakuru",
+      "head": "Dr Shankar M H",
+      "office_phone": "6362970923",
+      "mobile": "9945194872",
+      "email": "kvktumkur@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Tumakuru II",
+      "district": "Tumakuru",
+      "head": "Dr N Loganandhan",
+      "office_phone": "7975983263",
+      "mobile": "8277525099",
+      "email": "iihrkvk@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Udupi",
+      "district": "Udupi",
+      "head": "Dr Dhananjaya B",
+      "office_phone": "9480838202",
+      "mobile": "9448950250",
+      "email": "kvkudupi@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Uttara Kannada",
+      "district": "Uttara Kannada",
+      "head": "Dr Roopa S Patil",
+      "office_phone": "9448495345",
+      "mobile": "9480410770",
+      "email": "kvkuk@uasd.in",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Vijayapura I",
+      "district": "Vijayapura",
+      "head": "Dr S M Vastrad",
+      "office_phone": "9448495346",
+      "mobile": "9448973685",
+      "email": "kvkbijapur@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Vijayapura II",
+      "district": "Vijayapura",
+      "head": "Dr Shivashankaramurthy M",
+      "office_phone": "9448495320",
+      "mobile": "9880218862",
+      "email": "kvkindj@uasd.in",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    },
+    {
+      "name": "Yadgir",
+      "district": "Yadgir",
+      "head": "Dr Jaiprakash Narayan R P",
+      "office_phone": "9480696349",
+      "mobile": "8073537388",
+      "email": "icarkvkwadimatti@gmail.com",
+      "source_page": "ICAR Telephone Directory 2026, pp. 179-180",
+      "verified_at": "2026-12-20"
+    }
+  ],
+  "uas_bengaluru_releases": [
+    {
+      "year": "2016-17",
+      "crop": "Maize",
+      "variety": "MAH-14-5",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2016-17",
+      "crop": "Pigeonpea",
+      "variety": "BRG-3",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2016-17",
+      "crop": "Grain amaranth",
+      "variety": "KBGA-4",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2016-17",
+      "crop": "Sugarcane",
+      "variety": "VCF-0517",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2016-17",
+      "crop": "Forage cowpea",
+      "variety": "MFC-09-1",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2016-17",
+      "crop": "Stevia",
+      "variety": "GKVK Stevia-1",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2016-17",
+      "crop": "Jamun",
+      "variety": "Chintamani Selection-1",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2016-17",
+      "crop": "Cowpea",
+      "variety": "AV-6",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2017-18",
+      "crop": "Finger millet (Ragi)",
+      "variety": "KMR-630",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2017-18",
+      "crop": "Sunflower",
+      "variety": "KBSH-78",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2017-18",
+      "crop": "Soybean",
+      "variety": "KBS-23",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2017-18",
+      "crop": "Ricebean",
+      "variety": "KBR-1",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2018-19",
+      "crop": "Paddy",
+      "variety": "Gangavathi sona",
+      "endorsement_marked": true,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2018-19",
+      "crop": "Cowpea",
+      "variety": "PGCP-6",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2018-19",
+      "crop": "Blackgram",
+      "variety": "LBG-791",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2018-19",
+      "crop": "Sugarcane",
+      "variety": "COVC-16061",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2018-19",
+      "crop": "Sugarcane",
+      "variety": "COVC-16062",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2018-19",
+      "crop": "Jackfruit",
+      "variety": "Lalabagh Madhura",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2019-20",
+      "crop": "Groundnut",
+      "variety": "GKVK-27",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2019-20",
+      "crop": "Cowpea",
+      "variety": "KC-8 (KBC-11)",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2019-20",
+      "crop": "Forage cowpea",
+      "variety": "MFC-09-3",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Paddy",
+      "variety": "KMP-220",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Paddy",
+      "variety": "MSN-99",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Finger millet (Ragi)",
+      "variety": "KMR-316",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Foxtail millet",
+      "variety": "GPUF-3",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Little millet",
+      "variety": "GPUL-6",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Proso millet",
+      "variety": "GPUP-28",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Grain amaranth",
+      "variety": "KBGA-15",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Sugarcane",
+      "variety": "COVC-18061",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Fodder oats",
+      "variety": "RO-11-1",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2020-21",
+      "crop": "Jackfruit",
+      "variety": "Byrchandra",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2021-22",
+      "crop": "Paddy",
+      "variety": "KMP-225",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2021-22",
+      "crop": "Paddy",
+      "variety": "RNR-15048",
+      "endorsement_marked": true,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2021-22",
+      "crop": "Maize",
+      "variety": "MAH-14-138",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2021-22",
+      "crop": "Browntop millet",
+      "variety": "GPUBT-2",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2021-22",
+      "crop": "Field bean",
+      "variety": "HA-5",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2021-22",
+      "crop": "Niger",
+      "variety": "KBN-2",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2021-22",
+      "crop": "Sesame",
+      "variety": "GKVKS-1",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2021-22",
+      "crop": "Castor",
+      "variety": "ICH-66",
+      "endorsement_marked": true,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2021-22",
+      "crop": "Fodder sorghum",
+      "variety": "CNFS-1",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2022-23",
+      "crop": "Finger millet (Ragi)",
+      "variety": "ML-322",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2022-23",
+      "crop": "Little millet",
+      "variety": "GPUL-11",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2022-23",
+      "crop": "Proso millet",
+      "variety": "GPUP-32",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2022-23",
+      "crop": "Sunflower",
+      "variety": "KBSH-85",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2022-23",
+      "crop": "Jackfruit",
+      "variety": "GKVK Red Jack",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2023-24",
+      "crop": "Maize",
+      "variety": "MAH-15-84",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2023-24",
+      "crop": "Cowpea",
+      "variety": "KBC-12",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2023-24",
+      "crop": "Sunflower",
+      "variety": "KBSH-90",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2023-24",
+      "crop": "Bajra Napier",
+      "variety": "PBN-342",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2024-25",
+      "crop": "Sorghum",
+      "variety": "CNGS-1",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2024-25",
+      "crop": "Sunflower",
+      "variety": "KBSH-88",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2024-25",
+      "crop": "Castor",
+      "variety": "BCH-162",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2024-25",
+      "crop": "Turmeric",
+      "variety": "IISR Pratibha",
+      "endorsement_marked": true,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2024-25",
+      "crop": "Black turmeric",
+      "variety": "CHNBT-1",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2025-26",
+      "crop": "Finger millet (Ragi)",
+      "variety": "GPU-101",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2025-26",
+      "crop": "Maize",
+      "variety": "MAH-20-45",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    },
+    {
+      "year": "2025-26",
+      "crop": "Grain amaranth",
+      "variety": "KBGA-18",
+      "endorsement_marked": false,
+      "status": "Officially listed as released by UAS Bengaluru; local agro-climatic suitability and certified-seed availability must still be confirmed."
+    }
+  ],
+  "uas_dharwad_breeder_seed_evidence": [
+    {
+      "crop": "Soybean",
+      "variety": "JS-335",
+      "status": "Listed by UAS Dharwad seed farm among breeder-seed production crops; verify current seed stock and local recommendation."
+    },
+    {
+      "crop": "Groundnut",
+      "variety": "TAG-24",
+      "status": "Listed by UAS Dharwad seed farm among breeder-seed production crops; verify current seed stock and local recommendation."
+    },
+    {
+      "crop": "Groundnut",
+      "variety": "DH-256",
+      "status": "Listed by UAS Dharwad seed farm among breeder-seed production crops; verify current seed stock and local recommendation."
+    },
+    {
+      "crop": "Bengal gram (Chickpea)",
+      "variety": "JG-11",
+      "status": "Listed by UAS Dharwad seed farm among breeder-seed production crops; verify current seed stock and local recommendation."
+    },
+    {
+      "crop": "Wheat",
+      "variety": "UAS-304",
+      "status": "Listed by UAS Dharwad seed farm among breeder-seed production crops; verify current seed stock and local recommendation."
+    },
+    {
+      "crop": "Wheat",
+      "variety": "UAS-375",
+      "status": "Listed by UAS Dharwad seed farm among breeder-seed production crops; verify current seed stock and local recommendation."
+    },
+    {
+      "crop": "Wheat",
+      "variety": "UAS-428",
+      "status": "Listed by UAS Dharwad seed farm among breeder-seed production crops; verify current seed stock and local recommendation."
+    },
+    {
+      "crop": "Rabi sorghum (Jowar)",
+      "variety": "M-35-1",
+      "status": "Listed by UAS Dharwad seed farm among breeder-seed production crops; verify current seed stock and local recommendation."
+    }
+  ],
+  "uas_raichur_registered_varieties": [
+    {
+      "crop": "Sorghum",
+      "variety": "TRJP1-5 (SPV-2538)",
+      "registration_no": "REG/2024/0443",
+      "registration_date": "2025-05-05"
+    },
+    {
+      "crop": "Pigeon pea",
+      "variety": "Gulyal Local (Red)",
+      "registration_no": "REG/2021/0122",
+      "registration_date": "2025-04-03"
+    },
+    {
+      "crop": "Sunflower",
+      "variety": "RSFH 1887",
+      "registration_no": "REG/2024/0180",
+      "registration_date": "2024-11-21"
+    },
+    {
+      "crop": "Sunflower",
+      "variety": "RSFH 700",
+      "registration_no": "REG/2024/0179",
+      "registration_date": "2024-11-21"
+    },
+    {
+      "crop": "Pigeon pea",
+      "variety": "GRG 811 (Dharmaraj)",
+      "registration_no": "REG/2024/0382",
+      "registration_date": "2024-11-25"
+    },
+    {
+      "crop": "Foxtail millet",
+      "variety": "Hagari Navane-46 (HN-46)",
+      "registration_no": "REG/2020/336",
+      "registration_date": "2022-11-15"
+    },
+    {
+      "crop": "Pigeon pea",
+      "variety": "GRG-152 (Bheema)",
+      "registration_no": "REG/2020/433",
+      "registration_date": "2021-11-02"
+    },
+    {
+      "crop": "Sorghum",
+      "variety": "GS-23 (Kanaka)",
+      "registration_no": "REG/2020/335",
+      "registration_date": "2021-11-02"
+    },
+    {
+      "crop": "Chickpea",
+      "variety": "Super Annigeri-1",
+      "registration_no": "REG/2020/334",
+      "registration_date": "2021-11-02"
+    },
+    {
+      "crop": "Cotton",
+      "variety": "BGDS 1033",
+      "registration_no": "REG/2021/0043",
+      "registration_date": "2021-11-01"
+    },
+    {
+      "crop": "Paddy",
+      "variety": "GNV 10-89 (IET 24716)",
+      "registration_no": "REG/2021/4",
+      "registration_date": "2021-11-01"
+    },
+    {
+      "crop": "Cotton",
+      "variety": "SCS 1061",
+      "registration_no": "REG/2020/43",
+      "registration_date": "2021-08-19"
+    },
+    {
+      "crop": "Cotton",
+      "variety": "BGDS 1063",
+      "registration_no": "REG/2020/42",
+      "registration_date": "2021-08-19"
+    },
+    {
+      "crop": "Cotton",
+      "variety": "Sujay (SCS793)",
+      "registration_no": "REG/2020/40",
+      "registration_date": "2021-08-19"
+    },
+    {
+      "crop": "Paddy",
+      "variety": "Gangavati Sona (GGV 05-01)",
+      "registration_no": "REG/2016/1263",
+      "registration_date": "2017-03-31"
+    }
+  ],
+  "uas_dharwad_source": "https://uasd.edu/en/seed-farms/",
+  "uas_raichur_source": "https://uasraichur.karnataka.gov.in/365/ipr-cell-and-abi-unit/kn"
+}
