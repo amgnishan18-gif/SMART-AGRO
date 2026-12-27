@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "description": "State-wise agricultural university directory transcribed from ICAR's official List of Agricultural Universities. It identifies where the system should search; it does not claim that every institution has a matching crop recommendation for every district.",
+  "source_title": "ICAR – List of Agricultural Universities",
+  "source_url": "https://www.icar.org.in/en/list-agricultural-universities",
+  "source_checked": "2026-12-27",
+  "states": {
+    "Andhra Pradesh": [
+      "Acharya NG Ranga Agricultural University",
+      "Sri Venkateswara Veterinary University",
+      "Dr. YSR Horticulture University",
+      "Andhra Pradesh Fisheries University"
+    ],
+    "Assam": [
+      "Assam Agricultural University"
+    ],
+    "Bihar": [
+      "Bihar Agricultural University",
+      "Dr. RP Central Agricultural University",
+      "Bihar Animal Sciences University"
+    ],
+    "Chhattisgarh": [
+      "Indira Gandhi Krishi Vishwavidyalaya",
+      "Chhattisgarh Kamdhenu Vishwavidyalaya",
+      "Mahatma Gandhi University of Horticulture & Forestry"
+    ],
+    "Delhi": [
+      "Indian Agricultural Research Institute"
+    ],
+    "Gujarat": [
+      "Anand Agricultural University",
+      "Junagadh Agricultural University",
+      "Sardar Krushinagar Dantiwada Agricultural University",
+      "Gujarat Natural Farming Sciences University",
+      "Navsari Agricultural University",
+      "Kamdhenu University"
+    ],
+    "Haryana": [
+      "CCS Haryana Agricultural University",
+      "Lala Lajpat Rai Veterinary University",
+      "National Dairy Research Institute",
+      "Haryana Horticulture University"
+    ],
+    "Himachal Pradesh": [
+      "CSK HP Krishi Vishwavidyalaya",
+      "Dr. YS Parmar Horticulture University"
+    ],
+    "Jammu & Kashmir": [
+      "SKUAST Jammu",
+      "SKUAST Srinagar"
+    ],
+    "Jharkhand": [
+      "Birsa Agricultural University"
+    ],
+    "Karnataka": [
+      "University of Agricultural Sciences, Bangalore",
+      "University of Agricultural Sciences, Raichur",
+      "University of Agricultural Sciences, Dharwad",
+      "University of Agriculture and Horticulture Sciences, Shimoga",
+      "Karnataka Veterinary University, Bidar",
+      "University of Horticultural Sciences, Bagalkot"
+    ],
+    "Kerala": [
+      "Kerala Agricultural University",
+      "Kerala Veterinary & Animal Sciences University",
+      "Kerala University of Fisheries and Ocean Studies"
+    ],
+    "Madhya Pradesh": [
+      "Jawaharlal Nehru Krishi Vishwa Vidyalaya",
+      "Rajmata Vijayaraje Scindia Krishi Vishwa Vidyalaya",
+      "Nanaji Deshmukh Veterinary Science University"
+    ],
+    "Maharashtra": [
+      "Mahatma Phule Krishi Vidyapeeth",
+      "Dr. Panjabrao Deshmukh Krishi Vidyapeeth",
+      "Dr. Balasaheb Sawant Konkan Krishi Vidyapeeth",
+      "Maharashtra Animal and Fishery Sciences University"
+    ],
+    "Manipur": [
+      "Central Agricultural University"
+    ],
+    "Nagaland": [
+      "Nagaland University"
+    ],
+    "Odisha": [
+      "Odisha University of Agriculture and Technology"
+    ],
+    "Punjab": [
+      "Punjab Agricultural University",
+      "Guru Angad Dev Veterinary and Animal Sciences University"
+    ],
+    "Rajasthan": [
+      "Agriculture University, Kota",
+      "Maharana Pratap University of Agriculture and Technology",
+      "Swami Keshwanand Rajasthan Agricultural University",
+      "Sri Karan Narendra Agriculture University"
+    ],
+    "Tamil Nadu": [
+      "Tamil Nadu Agricultural University",
+      "Tamil Nadu Veterinary and Animal Sciences University"
+    ],
+    "Telangana": [
+      "Professor Jayashankar Telangana State Agricultural University"
+    ],
+    "Uttar Pradesh": [
+      "Chandra Shekhar Azad University of Agriculture and Technology",
+      "Sardar Vallabhbhai Patel University of Agriculture and Technology",
+      "Acharya Narendra Deva University of Agriculture and Technology"
+    ],
+    "Uttarakhand": [
+      "Govind Ballabh Pant University of Agriculture and Technology"
+    ],
+    "West Bengal": [
+      "Uttar Banga Krishi Viswavidyalaya",
+      "Bidhan Chandra Krishi Viswavidyalaya",
+      "West Bengal University of Animal & Fishery Sciences"
+    ]
+  }
+}

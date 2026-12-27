@@ -1,0 +1,27 @@
+{
+  "state": "Karnataka",
+  "district": "Example district",
+  "taluk": "Optional taluk",
+  "season": "Kharif",
+  "soil_types": [
+    "red loam"
+  ],
+  "crop_category": "Cereals & Millets",
+  "crops": [
+    "Ragi",
+    "Maize"
+  ],
+  "source_title": "Exact title of official package of practices/advisory",
+  "source_url": "https://example.ac.in/replace-with-real-official-publication.pdf",
+  "publication_date": "2026-05-01",
+  "verified_date": "2026-12-27",
+  "verified_by": "Agronomist/reviewer name and qualification",
+  "evidence_excerpt": "Short exact excerpt supporting district/season crop recommendation.",
+  "pages": [
+    12,
+    13
+  ],
+  "recommendation_type": "package_of_practices",
+  "notes": "Any limits, irrigation or soil context from the publication.",
+  "verified": false
+}

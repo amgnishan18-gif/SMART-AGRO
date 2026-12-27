@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "description": "Only manually verified official crop recommendations for an exact Indian location/season belong here. Records must pass scripts/validate_official_crop_registry.py. University directory entries alone are not recommendations. No inferred or AI-generated entries are accepted as official.",
+  "recommendations": [],
+  "required_record_fields": [
+    "state",
+    "district",
+    "season",
+    "crops",
+    "source_title",
+    "source_url",
+    "publication_date",
+    "verified_date",
+    "verified_by",
+    "evidence_excerpt",
+    "pages",
+    "verified"
+  ]
+}
