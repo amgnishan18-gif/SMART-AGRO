@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "description": "Coverage tracker only. A listed state/UT is not evidence that district-level recommendations have been collected or verified.",
+  "states": {
+    "Andhra Pradesh": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Arunachal Pradesh": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Assam": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Bihar": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Chhattisgarh": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Goa": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Gujarat": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Haryana": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Himachal Pradesh": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Jharkhand": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Karnataka": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Kerala": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Madhya Pradesh": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Maharashtra": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Manipur": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Meghalaya": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Mizoram": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Nagaland": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Odisha": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Punjab": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Rajasthan": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Sikkim": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Tamil Nadu": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Telangana": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Tripura": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Uttar Pradesh": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Uttarakhand": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "West Bengal": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Andaman and Nicobar Islands": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Chandigarh": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Dadra and Nagar Haveli and Daman and Diu": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Delhi": {
+      "university_directory_available": true,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Jammu and Kashmir": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Ladakh": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Lakshadweep": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    },
+    "Puducherry": {
+      "university_directory_available": false,
+      "verified_district_recommendation_records": 0,
+      "status": "source discovery available; district recommendations not yet curated"
+    }
+  },
+  "last_updated": "2026-12-27"
+}
